@@ -1,6 +1,35 @@
 {
-  "latestVersion": "Release V1.0.1",
+  "latestVersion": "Release V2.0.0",
   "releases": [
+    {
+      "version": "Release v2.0.0",
+      "tag": "v2.0.0",
+      "prerelease": false,
+      "historical": false,
+      "publishedAt": "2026-12-14T18:19:17Z",
+      "banner": "",
+      "sections": {
+        "features": [
+          "Migration complète vers une architecture 100% statique en WebRTC P2P (PeerJS) sans serveur central : le navigateur du professeur héberge la salle.",
+          "Stockage local chiffré dans IndexedDB (jusqu'à 1,5 Go) avec chiffrement de bout en bout (PBKDF2 et AES-GCM 256) et suppression automatique après 3 heures d'inactivité.",
+          "Modération locale en 2 couches combinant le filtrage instantané par mots interdits et une IA locale optionnelle exécutée dans le navigateur (Transformers.js via Web Worker).",
+          "Vérification locale des participants par fichier CSV chez le professeur.",
+          "Téléchargement en direct (Live Download) vers un dossier local ou en téléchargement navigateur automatique, alertes pour les fichiers non téléchargés et export ZIP en un clic.",
+          "Nouvelle gestion des membres (connectés, absents CSV, bannis) avec recherche, alertes Ping plein écran sonores, Kick et Ban/Débannir.",
+          "Synchronisation automatique de la modale de mises à jour depuis les GitHub Releases."
+        ],
+        "ui_ux": [
+          "Correction de l'affichage et du défilement sur la version mobile ainsi que des fenêtres de téléchargement et de fermeture de salle.",
+          "Amélioration des retours visuels lors de la copie du lien ou du QR-Code et de la fermeture des alertes Ping au clavier.",
+          "Harmonisation des traductions françaises et anglaises sur les contenus dynamiques."
+        ],
+        "misc": [
+          "Renforcement de la sécurité des notifications (protection XSS), de l'authentification des pairs P2P et de l'intégrité des transferts de fichiers par morceaux.",
+          "Suppression du code mort, des identifiants HTML dupliqués et des règles CSS obsolètes.",
+          "Mise à jour complète du README et de la documentation du projet."
+        ]
+      }
+    },
     {
       "version": "Release v1.0.1",
       "tag": "v1.0.1",
