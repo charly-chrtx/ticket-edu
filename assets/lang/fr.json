@@ -10,6 +10,7 @@
     "send": "Envoyer",
     "delete": "Supprimer",
     "download": "Télécharger",
+    "ok": "Ok",
     "close": "Fermer",
     "back": "Retour",
     "loading": "Chargement...",
@@ -51,6 +52,7 @@
     "active_tickets": "Tickets actifs",
     "empty_active": "<Aucun ticket actif>",
     "empty_history": "<Aucun ticket fermé>",
+    "files_shared": "0 fichier partagé",
     "admin_section": "Admin",
     "appearance_section": "Apparence",
     "github_section": "Github",
@@ -75,7 +77,9 @@
       "exporting": "Exportation...",
       "colors": "Couleurs",
       "save_cloud": "Lieu de sauvegarde",
-      "create_btn": "Créer"
+      "create_btn": "Créer",
+      "live_download": "Télécharger en direct",
+      "choose_folder": "Choisir un dossier"
     },
     "deposit": {
       "title": "Dépôt",
@@ -110,12 +114,14 @@
     "logout": {
       "title": "Déconnexion",
       "message": "Voulez vous vraiment quitter ce groupe ?",
+      "host_message": "En quittant, vous fermez la salle P2P pour tous les participants.",
       "yes": "Oui, quitter",
       "no": "Non, rester"
     },
     "blocked": {
       "title": "Ticket bloqué",
       "subtitle": "Pourquoi votre ticket a été bloqué ?",
+      "reason": "- Votre contenu est jugé inapproprié.\n\nSi votre ticket ne contient aucun contenu inapproprié, veuillez le signaler.",
       "reason1": "- Votre contenu contient des insultes.",
       "reason2": "- Votre contenu est à caractère sexuelle.",
       "reason3": "- Votre contenu est violent ou choquant.",
@@ -150,8 +156,30 @@
       "account": "Compte:",
       "path": "Chemin:",
       "cloud_storage": "Stockage Cloud:",
+      "p2p_storage": "Stockage : Navigateur du prof (P2P)",
       "download_all": "Télécharger .zip",
       "open_cloud": "Ouvrir le cloud"
+    },
+    "members": {
+      "title": "Élèves connectés",
+      "search_placeholder": "Rechercher un élève...",
+      "absent_title": "Absents (CSV)",
+      "banned_title": "Élèves bannis",
+      "ping": "Ping",
+      "kick": "Kick",
+      "ban": "Ban",
+      "unban": "Débannir",
+      "empty": "<Aucun élève connecté>",
+      "ping_title": "Le professeur vous appelle !",
+      "ping_subtitle": "Votre écran clignote pour signaler votre poste.",
+      "ping_dismiss": "C'est moi ! (Arrêter)",
+      "kicked_title": "Exclu de la salle",
+      "banned_title_alert": "Accès refusé"
+    },
+    "unsaved": {
+      "modal_title": "⚠️ Fichiers non téléchargés !",
+      "logout_title": "⚠️ Attention : fichiers non téléchargés !",
+      "download_all_btn": "Tout télécharger (.zip)"
     }
   },
   "cloud": {
@@ -159,19 +187,7 @@
     "google": "Google Drive",
     "nextcloud": "Nextcloud",
     "onedrive": "OneDrive",
-    "not_connected": "Non connecté",
-    "connected": "Connecté & Prêt",
-    "connecting": "Connexion...",
-    "error_key": "Clé manquante",
-    "error_conn": "Erreur de connexion",
-    "disconnect_confirm": "Arrêter la sauvegarde Cloud ?",
-    "disconnect_error": "Erreur de déconnexion",
-    "login_nextcloud": "Connexion Nextcloud",
-    "url_placeholder": "URL (ex: https://cloud.exemple.com)",
-    "user_placeholder": "Nom d'utilisateur",
-    "pass_placeholder": "Mot de passe / Mot de passe d'app",
-    "success": "Connexion réussie !",
-    "popup_success": "Connexion réussie ! Vous pouvez fermer cette fenêtre."
+    "not_connected": "Non connecté"
   },
   "notifications": {
     "room_not_found": "Salle introuvable.",
@@ -181,8 +197,6 @@
     "upload_processing": "Traitement...",
     "upload_crypto": "Chiffrement...",
     "upload_done": "Terminé",
-    "report_sent": "Signalement envoyé.",
-    "report_error": "Erreur lors de l'envoi du signalement.",
     "name_too_short": "Nom trop court.",
     "name_not_found": "Nom introuvable dans la liste.",
     "check_error": "Erreur de vérification",
@@ -191,23 +205,25 @@
     "content_required": "Message requis.",
     "forbidden_word": "Mot interdit détecté (filtre local).",
     "deposit_name_req": "Nom du dépôt requis.",
-    "cloud_req": "Veuillez vous connecter au service Cloud avant de créer.",
     "already_deposited": "Vous avez déjà déposé un fichier pour cette tâche.",
     "zip_error": "Erreur lors de la création du ZIP via le navigateur."
   },
   "js_dynamic": {
-    "ai_active": "IA active et opérationnelle",
-    "ai_disabled": "IA désactivée ou indisponible (filtre local actif)",
+    "ai_active": "IA locale active (DistilBERT multilingue)",
+    "ai_disabled": "IA désactivée (filtre local actif)",
     "processing": "traitement",
     "csv_managed": "Géré par fichier CSV",
     "file_shared": "fichier partagé",
     "files_shared": "fichiers partagés",
     "file_sent_by": "Fichier envoyé : ",
     "deposit_open": "Dépôt ouvert",
+    "new_message": "Nouveau message",
+    "new_deposit": "Nouveau dépôt",
+    "deposit_name_placeholder": "Nom du dépôt",
     "delete_deposit_confirm": "Attention !\nCe dépôt contient {count} fichier(s).\n\nVoulez-vous vraiment le supprimer définitivement ?",
     "delete_confirm": "Supprimer ?",
     "connection_failed_title": "Impossible de se connecter",
-    "connection_failed_msg": "La connexion au serveur a échoué.\nPatientez ou quittez la salle."
+    "connection_failed_msg": "La connexion P2P avec l'hôte de la salle a échoué.\nPatientez ou quittez la salle."
   },
   "time": {
     "days": "j",

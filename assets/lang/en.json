@@ -52,6 +52,7 @@
     "active_tickets": "Active tickets",
     "empty_active": "<No active tickets>",
     "empty_history": "<No closed tickets>",
+    "files_shared": "0 shared files",
     "admin_section": "Admin",
     "appearance_section": "Appearance",
     "github_section": "Github",
@@ -76,7 +77,9 @@
       "exporting": "Exporting...",
       "colors": "Colors",
       "save_cloud": "Back up via a custom cloud",
-      "create_btn": "Create"
+      "create_btn": "Create",
+      "live_download": "Download live",
+      "choose_folder": "Choose folder"
     },
     "deposit": {
       "title": "Deposit",
@@ -90,7 +93,7 @@
       "dark_mode": "Dark Mode (Beta)",
       "sound_label": "Sound",
       "volume_label": "Master volume",
-      "language": "Language (Bêta)",
+      "language": "Language (Beta)",
       "project_opensource": "Open-source Github project",
       "view_project": "View project",
       "report_bug": "Report an issue",
@@ -111,19 +114,25 @@
     "logout": {
       "title": "Logout",
       "message": "You will have to enter the room code to return.",
+      "host_message": "Leaving will close the P2P room for all participants.",
       "yes": "Yes, leave",
       "no": "No, stay"
     },
     "blocked": {
       "title": "Ticket blocked",
       "subtitle": "Why was your ticket blocked?",
-      "reason": "- Your content is deemed inappropriate.\n\nIf your ticket contains no inappropriate content please report it."
+      "reason": "- Your content is deemed inappropriate.\n\nIf your ticket contains no inappropriate content please report it.",
+      "reason1": "- Your content contains insults.",
+      "reason2": "- Your content is sexually explicit.",
+      "reason3": "- Your content is violent or shocking.",
+      "solution": "If your ticket contains no inappropriate content, please report it."
     },
     "login": {
       "title": "Identification",
       "message": "This group requires identification.",
       "placeholder": "Your First Name",
-      "enter": "Enter"
+      "enter": "Enter",
+      "exit": "Exit"
     },
     "multi_profile": {
       "title": "Be precise",
@@ -147,8 +156,30 @@
       "account": "Account:",
       "path": "Path:",
       "cloud_storage": "Cloud storage:",
+      "p2p_storage": "Storage: Teacher's browser (P2P)",
       "download_all": "Download all .zip",
       "open_cloud": "Open cloud"
+    },
+    "members": {
+      "title": "Connected students",
+      "search_placeholder": "Search a student...",
+      "absent_title": "Absent (CSV)",
+      "banned_title": "Banned students",
+      "ping": "Ping",
+      "kick": "Kick",
+      "ban": "Ban",
+      "unban": "Unban",
+      "empty": "<No students connected>",
+      "ping_title": "The teacher is calling you!",
+      "ping_subtitle": "Your screen is flashing to identify your workstation.",
+      "ping_dismiss": "That's me! (Stop)",
+      "kicked_title": "Removed from room",
+      "banned_title_alert": "Access denied"
+    },
+    "unsaved": {
+      "modal_title": "⚠️ Undownloaded files!",
+      "logout_title": "⚠️ Warning: undownloaded files!",
+      "download_all_btn": "Download all (.zip)"
     }
   },
   "cloud": {
@@ -156,19 +187,7 @@
     "google": "Google Drive",
     "nextcloud": "Nextcloud",
     "onedrive": "OneDrive",
-    "not_connected": "Not connected",
-    "connected": "Connected & Ready",
-    "connecting": "Connecting...",
-    "error_key": "Missing key",
-    "error_conn": "Connection error",
-    "disconnect_confirm": "Stop Cloud backup?",
-    "disconnect_error": "Disconnection error",
-    "login_nextcloud": "Nextcloud Login",
-    "url_placeholder": "URL (ex: https://cloud.example.com)",
-    "user_placeholder": "Username",
-    "pass_placeholder": "Password / App Password",
-    "success": "Connection successful!",
-    "popup_success": "Connection successful! You can close this window."
+    "not_connected": "Not connected"
   },
   "notifications": {
     "room_not_found": "Room not found.",
@@ -178,8 +197,6 @@
     "upload_processing": "Processing...",
     "upload_crypto": "Encrypting...",
     "upload_done": "Done",
-    "report_sent": "Report sent.",
-    "report_error": "Error sending report.",
     "name_too_short": "Name too short.",
     "name_not_found": "Name not found in list.",
     "check_error": "Verification error",
@@ -188,23 +205,25 @@
     "content_required": "Message or file required.",
     "forbidden_word": "Forbidden word detected (local filter).",
     "deposit_name_req": "Deposit name required.",
-    "cloud_req": "Please connect to Cloud service before creating.",
     "already_deposited": "You have already deposited a file for this assignment.",
     "zip_error": "Error creating ZIP via browser."
   },
   "js_dynamic": {
-    "ai_active": "AI active and operational",
-    "ai_disabled": "AI disabled or unavailable (local filter active)",
+    "ai_active": "Local AI active (Multilingual DistilBERT)",
+    "ai_disabled": "AI disabled (local filter active)",
     "processing": "processing",
     "csv_managed": "Managed by CSV file",
     "file_shared": "shared file",
     "files_shared": "shared files",
     "file_sent_by": "File sent: ",
     "deposit_open": "Deposit open",
+    "new_message": "New message",
+    "new_deposit": "New deposit",
+    "deposit_name_placeholder": "Deposit name",
     "delete_deposit_confirm": "Warning!\nThis deposit contains {count} file(s).\n\nDo you really want to delete it permanently?",
     "delete_confirm": "Delete?",
     "connection_failed_title": "Unable to connect",
-    "connection_failed_msg": "Connection to server failed.\nWait or leave the room."
+    "connection_failed_msg": "P2P connection to the room host failed.\nWait or leave the room."
   },
   "time": {
     "days": "d",

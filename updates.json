@@ -1,0 +1,144 @@
+{
+  "latestVersion": "Release V1.0.1",
+  "releases": [
+    {
+      "version": "Release v1.0.1",
+      "tag": "v1.0.1",
+      "prerelease": false,
+      "historical": true,
+      "publishedAt": "2026-01-05T00:00:00Z",
+      "banner": "",
+      "sections": {
+        "features": [
+          "Update"
+        ],
+        "ui_ux": [
+          "Nouvelle interface visuelle pour l'overlay \"download-modal\".",
+          "Amélioration visuelle des bouttons.",
+          "Amélioration visuelle de la sélection des éléments \"input\".",
+          "Amélioration de l'accessibilité de l'overlay \"téléchargements\".",
+          "Ajout animation pour le changement de page dans l'overlay \"message-dépôt\"."
+        ],
+        "misc": [
+          "Simplification de termes pour faciliter la lecture des informations et des consignes.",
+          "Diverses améliorations mineures."
+        ]
+      }
+    },
+    {
+      "version": "Release v1.0.0",
+      "tag": "v1.0.0",
+      "prerelease": false,
+      "historical": true,
+      "publishedAt": "2026-01-04T00:00:00Z",
+      "banner": "./assets/banner/releasebanner.png",
+      "sections": {
+        "features": [
+          "Ajout du support de la langue anglaise.",
+          "Ajout du thème de couleur automatique.",
+          "Ajout de notifications pour ne plus bloquer vos actions.",
+          "Ajout d'informations dynamiques pour le groupe dans l'overlay paramètres.",
+          "Ajout d'effets sonores pour améliorer l'expérience utilisateur."
+        ],
+        "ui_ux": [
+          "Ajout de schémas pour illustrer les overlays.",
+          "Modification de l'accessibilité du paramètre \"requérir un nom\".",
+          "Modification des boutons de sélection pour la solution de stockage cloud.",
+          "Modification du design de l'overlay \"Nouveau message\".",
+          "Suppression de la section \"room\" des paramètres. Le bouton a été déplacé vers la section QR-Code."
+        ],
+        "misc": [
+          "Diverses améliorations mineures."
+        ]
+      }
+    },
+    {
+      "version": "Pre-release v0.9.3",
+      "tag": "v0.9.3",
+      "prerelease": true,
+      "historical": true,
+      "publishedAt": "2026-01-03T00:00:00Z",
+      "banner": "",
+      "sections": {
+        "features": [
+          "Ajout des dépôts pour rendre des fichiers.",
+          "Ajout des signalements pour les problèmes rencontrés.",
+          "Ajout d'un nom sans vérification."
+        ],
+        "ui_ux": [
+          "Nouvelles animations de chargement des pages.",
+          "Nouvelle animation d'apparition des overlays.",
+          "Nouvelle animation de validation des tickets.",
+          "Nouvelle animation d'ouverture du tiroir de fichiers."
+        ],
+        "misc": [
+          "Correction de l'affichage intempestif de la barre de menus.",
+          "Correction de l'activation du fichier CSV.",
+          "Correction de l'envoi simultané de tickets.",
+          "Correction du menu des téléchargements.",
+          "Correction de l'overlay de connexion pour entrer avec un nom.",
+          "Diverses améliorations mineures."
+        ]
+      }
+    },
+    {
+      "version": "Pre-release v0.9.2",
+      "tag": "v0.9.2",
+      "prerelease": true,
+      "historical": true,
+      "publishedAt": "2026-01-02T00:00:00Z",
+      "banner": "",
+      "sections": {
+        "features": [
+          "Ajout des QR-Codes pour rejoindre vos groupes plus facilement."
+        ],
+        "ui_ux": [
+          "Amélioration visuelle du menu Changelogs."
+        ],
+        "misc": [
+          "Correction du bug concernant le stockage des fichiers.",
+          "Diverses améliorations mineures."
+        ]
+      }
+    },
+    {
+      "version": "Pre-release v0.9.1",
+      "tag": "v0.9.1",
+      "prerelease": true,
+      "historical": true,
+      "publishedAt": "2026-01-01T00:00:00Z",
+      "banner": "",
+      "sections": {
+        "features": [
+          "Ajout d'un suivi de mise à jour pour comprendre les nouveautés."
+        ],
+        "ui_ux": [
+          "Refonte visuelle du bouton CSV.",
+          "Optimisation de l'affichage mobile."
+        ],
+        "misc": [
+          "Diverses améliorations mineures."
+        ]
+      }
+    },
+    {
+      "version": "Pre-release v0.9.0",
+      "tag": "v0.9.0",
+      "prerelease": true,
+      "historical": true,
+      "publishedAt": "2025-12-31T00:00:00Z",
+      "banner": "",
+      "sections": {
+        "features": [
+          "Implémentation d'un modèle IA pour le traitement des tickets."
+        ],
+        "ui_ux": [],
+        "misc": [
+          "Amélioration du temps de réponse de l'IA.",
+          "Corrections de sécurité.",
+          "Diverses améliorations mineures."
+        ]
+      }
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 # [Ticket-edu.com](https://ticket-edu.com)
 ### Le système de support collaboratif moderne, sécurisé et sans friction
 
-![Version](https://img.shields.io/badge/Version-v0.9.1-blue?style=for-the-badge&logo=appveyor)
+![Version](https://img.shields.io/badge/Version-v2.0.0-blue?style=for-the-badge&logo=appveyor)
 ![Security](https://img.shields.io/badge/Security-E2EE-green?style=for-the-badge&logo=lock)
 ![License](https://img.shields.io/badge/License-MIT-orange?style=for-the-badge)
 
@@ -89,10 +89,10 @@ La confidentialité n’est pas une option. Ticket applique des standards de sé
 
 | Engagement | Détails techniques |
 | :--- | :--- |
-| Rétention minimale | Suppression automatique après **3 heures** d’inactivité |
-| Chiffrement E2EE | Clé unique par groupe, échanges chiffrés de bout en bout |
-| Hébergement européen | Données stockées temporairement sur des serveurs UE |
-| Aucune exploitation | Aucune revente, aucune analyse commerciale |
+| Rétention minimale | Suppression automatique après **3 heures** d’inactivité (stockage local `IndexedDB`) |
+| Chiffrement E2EE | Clé unique par groupe (`AES-GCM 256`), échanges chiffrés de bout en bout |
+| Zéro serveur central | Topologie étoile **WebRTC P2P (PeerJS)** : le navigateur du professeur héberge la salle |
+| Aucune exploitation | Aucune donnée stockée sur un serveur tiers, aucune analyse commerciale |
 
 ---
 
@@ -103,18 +103,20 @@ La confidentialité n’est pas une option. Ticket applique des standards de sé
 - **Filtrage intelligent des tickets**  
 - **Tickets colorés** pour une identification rapide et visuelle
 
-### Modération assistée par IA (Ollama)
+### Modération locale (2 couches)
 
-- **Filtrage automatique** basé sur *Granite3-Guardian 2B*  
-- **Blacklist personnalisable** définie par le owner  
-- **Fiabilité éprouvée** avec un taux de détection jusqu’à **91,03 %**
+- **Couche 1 — Filtrage instantané local** basé sur une liste de mots interdits (`assets/filter.json`)  
+- **Couche 2 — IA locale optionnelle dans le navigateur (Transformers.js)** : modèle `onnx-community/distilbert-multilingual-toxicity-classifier-ONNX` (quantifié `q8`, ~130 Mo mis en cache dans le navigateur), exécuté dans un Web Worker uniquement sur le poste du professeur  
+- **Vérification des participants** par liste **CSV** importée localement chez le professeur (jamais diffusée aux élèves)
 
-### Partage et administration
+### Partage et administration P2P
 
-- **1,5 Go de stockage intégré** pour documents, images et logs
-- **Intégration OAUTH avec Google Drive et Nextcloud**, pour recevoir les fichiers des dépots en toute sécurité  
-- **Transferts sécurisés**, chiffrés pendant le transit  
-- **Contrôle avancé** : limitation des tickets, bannissement, gestion des liens d’invitation
+- **50 Mo max par fichier** et **1,5 Go de stockage local (`IndexedDB`)** dans le navigateur du professeur (suppression automatique après **3 heures** d'inactivité)
+- **Téléchargement en direct (Live Download)** : synchronisation automatique dans un dossier local via l'API `File System Access` (ou téléchargement navigateur automatique en repli)
+- **Alertes de fichiers non téléchargés** : bannière d'avertissement en salle, confirmation avant fermeture/déconnexion (`beforeunload` et modale de sortie) et **export `.zip` en un clic** (`JSZip`)
+- **Gestion des membres** : suivi des élèves connectés, liste des absents (CSV) et des bannis, recherche, **Ping** (alerte plein écran clignotante + carillon), **Kick** et **Ban / Débannir**
+- **Transferts P2P chiffrés (WebRTC)** par morceaux avec vérification d'intégrité, directement entre l'élève et le professeur
+- **Contrôle avancé** : limitation des tickets, identification obligatoire, gestion des liens et QR-Codes d'invitation (`QRCodeStyling`)
 
 <br>
 ---
@@ -132,14 +134,6 @@ L’infrastructure repose sur des technologies éprouvées, simples à maintenir
 <table>
 <tr>
 <td align="center" width="96">
-<img src="https://skillicons.dev/icons?i=debian" width="48" height="48" alt="Debian" />
-<br/>Debian
-</td>
-<td align="center" width="96">
-<img src="https://skillicons.dev/icons?i=nodejs" width="48" height="48" alt="Node.js" />
-<br/>Node.js
-</td>
-<td align="center" width="96">
 <img src="https://skillicons.dev/icons?i=html" width="48" height="48" alt="HTML5" />
 <br/>HTML5
 </td>
@@ -151,13 +145,18 @@ L’infrastructure repose sur des technologies éprouvées, simples à maintenir
 <img src="https://skillicons.dev/icons?i=js" width="48" height="48" alt="JavaScript" />
 <br/>JavaScript
 </td>
+<td align="center" width="96">
+<img src="https://skillicons.dev/icons?i=github" width="48" height="48" alt="GitHub" />
+<br/>GitHub
+</td>
 </tr>
 </table>
 
 <br/>
 
-**Backend** • Debian • Node.js • Ollama (Granite3-Guardian) • WebSocket  
-**Frontend** • HTML5 • CSS3 • Vanilla JS • Material Icons
+**Hébergement** • 100% Statique (GitHub Pages ou tout serveur HTTP) • Zéro backend requis  
+**P2P & Stockage** • WebRTC (`PeerJS`, topologie étoile) • `IndexedDB` • Web Crypto API (`AES-GCM 256` & `PBKDF2`)  
+**IA & Utilitaires** • `Transformers.js` (Web Worker local) • `JSZip` • `QRCodeStyling`
 
 </div>
 
@@ -169,3 +168,28 @@ L’infrastructure repose sur des technologies éprouvées, simples à maintenir
   <img src="assets/misc/15.png" alt="Flux de données" width="80%">
   <br>
 </div>
+
+---
+
+## Lancement en local & Mises à jour
+
+### Lancer l'application localement
+
+L'application étant 100% statique, aucun build ni serveur backend n'est nécessaire. Un serveur HTTP local est toutefois **requis** (le protocole `file://` bloque `Web Crypto API`, les Web Workers ES modules, `fetch` et `IndexedDB`) :
+
+```bash
+# Option 1 : Python
+python3 -m http.server 8080
+
+# Option 2 : Node.js (npx)
+npx serve .
+```
+
+Ouvrez ensuite `http://localhost:8080` (ou `https://` en production).
+
+### Workflow de mise à jour GitHub
+
+Les notes de version affichées dans la modale **Changelogs** (`index.html` et `index-phone.html`) sont synchronisées automatiquement via GitHub :
+
+- **Fichier `updates.json`** : regroupe les versions historiques et les **GitHub Releases** publiées (chargé via `assets/js/updates.js` depuis `raw.githubusercontent.com`, avec repli local `./updates.json` puis cache `localStorage` de 10 min sur l'API GitHub).
+- **Workflow `.github/workflows/updates.yml`** : se déclenche automatiquement sur les événements `release` (`published`, `edited`, `deleted`) ou manuellement via `workflow_dispatch` pour créer/mettre à jour une release et régénérer `updates.json`.

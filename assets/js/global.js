@@ -1,5 +1,3 @@
-// -- Systeme pour le darkmod
-
 const ICON_PATHS = {
   'light': './assets/icon/png/lightmod.png',
   'auto': './assets/icon/png/automod.png',
@@ -75,9 +73,7 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e)
   }
 });
 
-// notification system
-
-function notif(message, type = 'info') {
+function notif(message, type = 'info', isHtml = false) {
     const styles = {
         success: { 
             icon: './assets/icon/png/success.png',
@@ -100,13 +96,10 @@ function notif(message, type = 'info') {
 
     if (selectedStyle.sound) {
         const audio = new Audio(selectedStyle.sound);
-        const savedVolume = localStorage.getItem('savedVolume');
-
-        if (savedVolume !== null) {
-            audio.volume = parseInt(savedVolume) / 100;
-        } else {
-            audio.volume = 0.5;
-        }
+        const rawVolume = localStorage.getItem('savedVolume');
+        const parsedVolume = rawVolume !== null ? parseInt(rawVolume, 10) : 50;
+        const safeVolume = Number.isFinite(parsedVolume) ? Math.min(100, Math.max(0, parsedVolume)) : 50;
+        audio.volume = safeVolume / 100;
 
         audio.play().catch(error => {
             console.warn("Impossible de jouer le son de notification :", error);
@@ -121,34 +114,61 @@ function notif(message, type = 'info') {
         document.body.appendChild(container);
     }
 
-    const notif = document.createElement('div');
-    notif.className = 'custom-notif';
-    
-    notif.innerHTML = `
-        <div class="notif-progress" style="background-color: ${selectedStyle.color || '#ccc'};"></div>
-        <img src="${selectedStyle.icon}" class="notif-icon" onerror="this.src='./assets/icon/png/icon thin.png'">
-        <span class="notif-message">${message}</span>
-        <img src="./assets/icon/png/cross.png" class="notif-icon close-btn">
-    `;
+    const notifEl = document.createElement('div');
+    notifEl.className = 'custom-notif';
 
-    notif.querySelector('.close-btn').onclick = () => notif.remove();
-    container.appendChild(notif);
+    const progressEl = document.createElement('div');
+    progressEl.className = 'notif-progress';
+    progressEl.style.backgroundColor = selectedStyle.color || '#ccc';
 
-    setTimeout(() => {
-        const bar = notif.querySelector('.notif-progress');
-        if (bar) {
-            bar.style.transition = "width 5s linear";
-            bar.style.width = "0%";
-        }
+    const iconEl = document.createElement('img');
+    iconEl.src = selectedStyle.icon;
+    iconEl.className = 'notif-icon';
+    iconEl.onerror = () => {
+        iconEl.src = './assets/icon/png/icon thin.png';
+    };
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'notif-message';
+    if (typeof Node !== 'undefined' && message instanceof Node) {
+        msgSpan.appendChild(message);
+    } else if (isHtml === true) {
+        msgSpan.innerHTML = String(message ?? '');
+    } else {
+        msgSpan.textContent = String(message ?? '');
+    }
+
+    const closeBtn = document.createElement('img');
+    closeBtn.src = './assets/icon/png/cross.png';
+    closeBtn.className = 'notif-icon close-btn';
+
+    notifEl.appendChild(progressEl);
+    notifEl.appendChild(iconEl);
+    notifEl.appendChild(msgSpan);
+    notifEl.appendChild(closeBtn);
+
+    let progressTimer = null;
+    let fadeTimer = null;
+    let removeTimer = null;
+
+    closeBtn.onclick = () => {
+        clearTimeout(progressTimer);
+        clearTimeout(fadeTimer);
+        clearTimeout(removeTimer);
+        notifEl.remove();
+    };
+    container.appendChild(notifEl);
+
+    progressTimer = setTimeout(() => {
+        progressEl.style.transition = "width 5s linear";
+        progressEl.style.width = "0%";
     }, 50);
 
-    setTimeout(() => {
-        notif.style.opacity = '0';
-        setTimeout(() => notif.remove(), 300);
+    fadeTimer = setTimeout(() => {
+        notifEl.style.opacity = '0';
+        removeTimer = setTimeout(() => notifEl.remove(), 300);
     }, 5000);
 }
-
-// sound 
 
 const rangeInput = document.getElementById('rangeInput');
 const sliderFill = document.getElementById('sliderFill');
@@ -166,22 +186,25 @@ const icons = {
 };
 
 const savedVolume = localStorage.getItem('savedVolume');
+const parsedSavedVolume = savedVolume !== null ? parseInt(savedVolume, 10) : 50;
+const initialVolume = Number.isFinite(parsedSavedVolume) ? Math.min(100, Math.max(0, parsedSavedVolume)) : 50;
 
 if (rangeInput) {
-    if (savedVolume !== null) {
-        rangeInput.value = savedVolume;
-    } else {
-        rangeInput.value = 50;
-    }
+    rangeInput.value = initialVolume;
 }
 
-let previousValue = rangeInput ? rangeInput.value : 50;
+let previousValue = initialVolume;
 let lastStep = Math.floor(previousValue / 15);
 
 function updateSlider() {
     if (!rangeInput) return;
 
-    const val = parseInt(rangeInput.value);
+    const parsedVal = parseInt(rangeInput.value, 10);
+    const val = Number.isFinite(parsedVal) ? Math.min(100, Math.max(0, parsedVal)) : 50;
+    if (String(val) !== String(rangeInput.value)) {
+        rangeInput.value = val;
+    }
+
     const currentStep = Math.floor(val / 15);
     const volumeLevel = val / 100;
     
@@ -218,11 +241,13 @@ function updateSlider() {
 function toggleMute() {
     if (!rangeInput) return;
 
-    if (parseInt(rangeInput.value) > 0) {
-        previousValue = rangeInput.value;
+    const currentVal = parseInt(rangeInput.value, 10);
+    if (Number.isFinite(currentVal) && currentVal > 0) {
+        previousValue = currentVal;
         rangeInput.value = 0;
     } else {
-        rangeInput.value = previousValue > 0 ? previousValue : 50;
+        const prev = parseInt(previousValue, 10);
+        rangeInput.value = (Number.isFinite(prev) && prev > 0) ? Math.min(100, prev) : 50;
     }
     updateSlider();
 }
@@ -251,8 +276,6 @@ if (rangeInput) {
     rangeInput.addEventListener('input', updateSlider);
     updateSlider();
 }
-
-// language
 
 const closeLangOverlay = document.getElementById('closeLangOverlay');
 const languageOverlay = document.getElementById('languageOverlay');

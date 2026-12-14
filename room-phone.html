@@ -20,7 +20,6 @@
       overflow-x: hidden;
       height: auto;
       min-height: 100vh;
-      overflow: hidden;
     }
 
     .main {
@@ -536,6 +535,16 @@
           </a>
         </div>
       </div>
+      <div id="undownloadedBanner" class="undownloaded-banner" style="display: none; margin-bottom: 12px;">
+        <div class="undownloaded-banner-info">
+          <img class="icon" src="./assets/icon/png/cloud_alert.png" alt="Alert" onerror="this.src='./assets/icon/png/error.png'">
+          <span id="undownloadedBannerText">Fichiers non téléchargés</span>
+        </div>
+        <a href="#" id="downloadAllPendingBtn" class="member-action-btn member-btn-unban">
+          <img src="./assets/icon/png/download.png" alt="">
+          <span data-i18n="overlays.unsaved.download_all_btn">Tout télécharger (.zip)</span>
+        </a>
+      </div>
       <div id="right"></div>
       <div id="subdiv"></div>
     </div>
@@ -543,7 +552,7 @@
     <div id="announcementContainer" class="announcement-container is-empty">
       <div id="storageWidget" class="storage-widget">
         <div class="main-card">
-          <div class="storage-progress-bar" id="storageProgressBar" style="width: 35%;"></div>
+          <div class="storage-progress-bar" id="storageProgressBar" style="width: 0%;"></div>
           <div class="storage-content">
             <span id="storageText" class="storage-text">0.00 Go / 1.5 Go</span>
             <span id="fileCountText" class="file-count-text" data-i18n="room.files_shared">0 fichier partagé</span>
@@ -629,27 +638,49 @@
             data-i18n="overlays.create_ticket.save_cloud">Sauvegarde Cloud</h2>
 
           <div class="cloudservices">
-            <div class="cloud-provider-card" id="ticketcloudCard" onclick="handle_cloud_click('ticket')">
+            <div class="cloud-provider-card" id="ticketcloudCard">
               <div class="provider-icon-wrapper"><img src="./assets/icon/png/ticketcloud.png"></div>
               <div class="provider-info"><span class="provider-name" data-i18n="cloud.private">Private Cloud</span><span
                   class="provider-status" data-i18n="cloud.not_connected">Non connecté</span></div>
             </div>
-            <div class="cloud-provider-card" id="googleDriveCard" onclick="handle_cloud_click('google')">
+            <div class="cloud-provider-card" id="googleDriveCard">
               <div class="provider-icon-wrapper"><img src="./assets/icon/png/gdrive.png"></div>
               <div class="provider-info"><span class="provider-name" data-i18n="cloud.google">Google Drive</span><span
                   class="provider-status" data-i18n="cloud.not_connected">Non connecté</span></div>
             </div>
-            <div class="cloud-provider-card" id="nextcloudCard" onclick="handle_cloud_click('nextcloud')">
+            <div class="cloud-provider-card" id="nextcloudCard">
               <div class="provider-icon-wrapper"><img src="./assets/icon/png/nextcloud.png"></div>
               <div class="provider-info"><span class="provider-name" data-i18n="cloud.nextcloud">Nextcloud</span><span
                   class="provider-status" data-i18n="cloud.not_connected">Non connecté</span></div>
             </div>
-            <div class="cloud-provider-card" id="onedriveCard" onclick="handle_cloud_click('onedrive')">
+            <div class="cloud-provider-card" id="onedriveCard">
               <div class="provider-icon-wrapper"><img src="./assets/icon/png/onedrive.png"></div>
               <div class="provider-info"><span class="provider-name" data-i18n="cloud.onedrive">OneDrive</span><span
                   class="provider-status" data-i18n="cloud.not_connected">Non connecté</span></div>
             </div>
           </div>
+        </div>
+
+        <div id="liveDownloadSection" class="live-download-section" style="display: none;">
+          <hr style="border: 0; border-top: 1px solid #e0e0e0; margin: 24px 0;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin: 12px 0; gap: 10px;">
+            <span style="text-align: left; font-weight: 600;" data-i18n="overlays.create_ticket.live_download">Télécharger en direct</span>
+            <label>
+              <input type="checkbox" class="toggle-checkbox" id="liveDownloadToggle">
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+          <div id="liveDownloadFolderRow" class="live-folder-row" style="display: none;">
+            <a class="button-text" id="pickDepositFolderBtn" href="#"
+              style="min-height: 41px; width: auto; padding: 0 20px; flex: unset; margin: 0;">
+              <img class="icon" src="./assets/icon/png/folder.png" alt="">
+              <span class="text" style="font-size: 14px;" data-i18n="overlays.create_ticket.choose_folder">Choisir un dossier</span>
+            </a>
+            <span id="selectedFolderName" class="live-folder-pill">Aucun dossier sélectionné</span>
+          </div>
+          <p id="liveDownloadHint" style="font-size: 0.82rem; opacity: 0.72; text-align: left; margin: 8px 0 0 0; display: none;">
+            Chaque fichier rendu sera enregistré automatiquement dès son envoi.
+          </p>
         </div>
 
         <div class="overlay-footer" style="display: flex; justify-content: center; gap: 10px; margin-top: 30px;">
@@ -676,7 +707,7 @@
         <div class="qr-card">
           <div id="qrcode-container" style="transition: all 0.2s;"></div>
           <div style="display: flex; flex-direction: column; gap: 25px; text-align: center;">
-            <div id="codebutton" style="font-size: 1.1rem; font-weight: 600; line-height: 1.4;"
+            <div style="font-size: 1.1rem; font-weight: 600; line-height: 1.4;"
               data-i18n="room.scan_join">
               Scannez pour nous rejoindre.
             </div>
@@ -685,7 +716,7 @@
         </div>
 
         <div class="stats-container">
-          <div class="stats-badge"><img src="./assets/icon/png/person.png"><span id="user_count">0</span></div>
+          <div class="stats-badge" id="openMembersBtn"><img src="./assets/icon/png/person.png"><span id="user_count">0</span></div>
           <div class="stats-badge"><img src="./assets/icon/png/folder.png"><span id="storage_count">0 Go</span></div>
           <div class="stats-badge"><img src="./assets/icon/png/timer.png"><span id="room_timer">00:00:00</span></div>
         </div>
@@ -789,11 +820,11 @@
           <span data-i18n="room.copy_link">Inviter dans la room</span>
           <a class="button-text" id="copyLink" href="#">
             <img class="icon" src="./assets/icon/png/icon thin.png">
-            <span class="text" id="copyText">Copier</span>
+            <span class="text">Copier</span>
           </a>
         </div>
 
-        <div class="setting-row">
+        <div class="setting-row" style="display: none;">
           <span data-i18n="overlays.settings.report_bug_mobile">Signaler un bug</span>
           <a class="button-text" id="openGlobalReport" target="_blank">
             <img class="icon" src="./assets/icon/png/report.png">
@@ -842,6 +873,11 @@
             <img class="icon" src="./assets/icon/png/download.png">
             <span class="text">Zip</span>
           </a>
+          <a class="button-text" id="linkLiveFolderBtn" href="#"
+            style="display: none; width: 100%; padding: 0 20px; margin: 0; background-color: #FFF5A6;">
+            <img class="icon" src="./assets/icon/png/folder.png" style="filter: none !important;">
+            <span class="text" style="color: #000000;">Dossier</span>
+          </a>
           <a class="button-text" id="showcloud" href="#" style="width: 100%; padding: 0 30px; margin: 0;"
             data-i18n="overlays.download_modal.open_cloud">
             <img class="icon" src="./assets/icon/png/gdrive.png">
@@ -879,12 +915,85 @@
     </div>
   </div>
 
+  <div class="menu-overlay" id="membersOverlay" style="display: none;">
+    <div class="menu-box" style="margin: 0px 20px; max-width: 680px;">
+      <div class="input" style="padding-bottom: 0; width: 92%;">
+        <h1 data-i18n="overlays.members.title">Élèves connectés</h1>
+
+        <div class="members-stats-row">
+          <span class="members-stat-pill online" id="membersOnlineBadge">0 connecté</span>
+          <span class="members-stat-pill absent" id="membersAbsentBadge" style="display: none;">0 absent</span>
+          <span class="members-stat-pill banned" id="membersBannedBadge" style="display: none;">0 banni</span>
+        </div>
+
+        <input type="text" id="membersSearchInput" placeholder="Rechercher un élève..."
+          data-i18n="overlays.members.search_placeholder" autocomplete="off" />
+
+        <div id="membersList" class="members-list"></div>
+
+        <div id="membersAbsentSection" style="display: none;">
+          <div class="members-section-title" data-i18n="overlays.members.absent_title">Absents (CSV)</div>
+          <div id="membersAbsentList" class="members-list"></div>
+        </div>
+
+        <div id="membersBannedSection" style="display: none;">
+          <div class="members-section-title" data-i18n="overlays.members.banned_title">Élèves bannis</div>
+          <div id="membersBannedList" class="members-list"></div>
+        </div>
+
+        <div class="overlay-footer">
+          <a class="button-text" id="closeMembersOverlay" href="#" style="width: auto; padding: 0 30px; margin: 0;">
+            <img class="icon" src="./assets/icon/png/cross.png">
+            <span class="text" data-i18n="common.close">Fermer</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="menu-overlay" id="unsavedFilesOverlay" style="display: none; z-index: 1050;">
+    <div class="menu-box" style="margin: 0px 20px; max-width: 620px; border-width: 3px;">
+      <div class="input" style="padding-bottom: 0; width: 92%;">
+        <h1 style="color: #b00020;" data-i18n="overlays.unsaved.modal_title">⚠️ Fichiers non téléchargés !</h1>
+        <div class="unsaved-warning-box">
+          <p id="unsavedModalLead" class="unsaved-warning-text" style="font-weight: 600; margin-bottom: 10px;">
+            Vous n'avez pas encore téléchargé les derniers fichiers déposés par les élèves. Si vous fermez cet onglet, ils seront perdus !
+          </p>
+          <div id="unsavedDepositsList" class="unsaved-deposits-list"></div>
+        </div>
+        <div class="overlay-footer" style="display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-top: 24px;">
+          <a class="button-text" id="unsavedDownloadAllBtn" href="#"
+            style="width: 100%; padding: 0 24px; margin: 0; background-color: #AEFFA6;">
+            <img class="icon" src="./assets/icon/png/download.png" alt="" style="filter: none !important;">
+            <span class="text" style="color: #000000;" data-i18n="overlays.unsaved.download_all_btn">Tout télécharger (.zip)</span>
+          </a>
+          <a class="button-text" id="closeUnsavedOverlay" href="#"
+            style="width: 100%; padding: 0 24px; margin: 0;">
+            <img class="icon" src="./assets/icon/png/cross.png" alt="">
+            <span class="text" data-i18n="common.close">Fermer</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="menu-overlay" id="logoutOverlay" style="display: none;">
     <div class="menu-box" style="max-width: 550px; margin: 0px 20px;">
       <div class="input" style="padding-bottom: 0;">
         <h1 data-i18n="overlays.logout.title">Déconnexion ?</h1>
         <p style="margin: 30px 0; opacity: 0.7; text-align: center;" data-i18n="overlays.logout.message">Tu devras
           rentrer le code de la room pour revenir.</p>
+        <div id="logoutUnsavedWarning" class="unsaved-warning-box" style="display: none;">
+          <div class="unsaved-warning-title" data-i18n="overlays.unsaved.logout_title">
+            ⚠️ Attention : fichiers non téléchargés !
+          </div>
+          <p id="logoutUnsavedText" class="unsaved-warning-text"></p>
+          <a class="button-text" id="logoutDownloadAllBtn" href="#"
+            style="width: 100%; padding: 0 20px; margin: 12px 0 0 0; min-height: 46px; background-color: #AEFFA6;">
+            <img class="icon" src="./assets/icon/png/download.png" alt="" style="filter: none !important;">
+            <span class="text" style="font-size: 15px; color: #000000;" data-i18n="overlays.unsaved.download_all_btn">Tout télécharger (.zip)</span>
+          </a>
+        </div>
         <div class="overlay-footer" style="display: flex; justify-content: center; gap: 15px; margin-top: 30px;">
           <a class="button-text" id="confirmLogout" href="#" style="width: 100%; padding: 0 30px; margin: 0;">
             <img class="icon" src="./assets/icon/png/logout.png" alt="">
@@ -910,7 +1019,7 @@
           est jugé inapproprié.</p>
         <div class="overlay-footer" style="display: flex; justify-content: center; gap: 15px; margin-top: 30px;">
           <a class="button-text" id="openAiReport" href="#"
-            style="width: 100%; padding: 0 30px; margin: 0; background-color: #ff7070;">
+            style="display: none; width: 100%; padding: 0 30px; margin: 0; background-color: #ff7070;">
             <img class="icon" src="./assets/icon/png/report.png" alt="">
             <span class="text" data-i18n="common.report">Signaler</span>
           </a>
@@ -932,7 +1041,13 @@
         <p style="margin: 30px 0; opacity: 0.7; text-align: left;" data-i18n="overlays.multi_profile.message">Plusieurs
           profils ont le même prénom. Veuillez choisir.</p>
         <div id="nameChoicesContainer" style="display: flex; flex-direction: column; gap: 10px; margin: 20px 0;"></div>
-        <div class="overlay-footer" style="display: flex; justify-content: center; gap: 15px; margin-top: 30px;"></div>
+        <div class="overlay-footer" style="display: flex; justify-content: center; gap: 15px; margin-top: 30px;">
+          <a class="button-text logout-exit-btn" href="./index-phone.html"
+            style="width: 100%; padding: 0 30px; margin: 0;" data-i18n="overlays.login.exit">
+            <img class="icon" src="./assets/icon/png/logout.png" alt="">
+            <span class="text">Sortir</span>
+          </a>
+        </div>
       </div>
     </div>
   </div>
@@ -948,8 +1063,13 @@
             data-i18n="overlays.login.placeholder" />
         </div>
         <div class="overlay-footer" style="display: flex; justify-content: center; margin-top: 30px;">
+          <a class="button-text logout-exit-btn" href="./index-phone.html"
+            style="width: 100%; padding: 0 30px; margin: 0;" data-i18n="overlays.login.exit">
+            <img class="icon" src="./assets/icon/png/logout.png" alt="">
+            <span class="text">Sortir</span>
+          </a>
           <a class="button-text" id="loginEnter" href="#"
-            style="width: auto; padding: 0 30px; margin: 0; min-width: 140px;">
+            style="width: 100%; padding: 0 30px; margin: 0;">
             <img class="icon" src="./assets/icon/png/check.png" alt="">
             <span class="text" data-i18n="overlays.login.enter">Entrer</span>
           </a>
@@ -1069,36 +1189,13 @@
       rightDiv.style.display = 'none';
       subdiv.classList.add('active');
     });
-
-    document.getElementById('createbutton').addEventListener('click', (e) => {
-      e.preventDefault();
-      document.getElementById('formOverlay').style.display = 'flex';
-    });
-
-    document.getElementById('setting').addEventListener('click', (e) => {
-      e.preventDefault();
-      document.getElementById('settingsOverlay').style.display = 'flex';
-    });
-
-    document.getElementById('logout').addEventListener('click', (e) => {
-      e.preventDefault();
-      document.getElementById('logoutOverlay').style.display = 'flex';
-    });
-
-    // Close overlays
-    document.querySelectorAll('.menu-overlay').forEach(overlay => {
-      if (overlay.id !== 'loginOverlay') {
-        overlay.addEventListener('click', (e) => {
-          if (e.target === overlay) overlay.style.display = 'none';
-        });
-      }
-    });
-
-    // Helper function for cloud click (used in onclick attributes)
-    // room.js defines handle_cloud_click
   </script>
   <script type="text/javascript" src="https://unpkg.com/qr-code-styling@1.5.0/lib/qr-code-styling.js"></script>
+  <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
   <script src="./assets/js/localization.js"></script>
+  <script src="./assets/js/p2p-storage.js"></script>
+  <script src="./assets/js/p2p-room.js"></script>
+  <script src="./assets/js/p2p-ai.js"></script>
   <script src="./assets/js/room.js"></script>
   <script src="./assets/js/global.js"></script>
 </body>

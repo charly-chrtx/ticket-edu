@@ -1,0 +1,278 @@
+name: Sync Updates Changelog
+
+on:
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Tag de version (ex: v1.0.2)"
+        required: false
+        type: string
+      name:
+        description: "Titre de la version (ex: Release v1.0.2)"
+        required: false
+        type: string
+      prerelease:
+        description: "Pre-release"
+        required: false
+        type: boolean
+        default: false
+      features:
+        description: "Fonctionnalites (une par ligne)"
+        required: false
+        type: string
+      ui_ux:
+        description: "Interface UI/UX (une par ligne)"
+        required: false
+        type: string
+      misc:
+        description: "Divers (une par ligne)"
+        required: false
+        type: string
+      banner:
+        description: "URL ou chemin ./assets/... de la banniere"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: updates-json
+  cancel-in-progress: false
+
+jobs:
+  sync-updates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create or update GitHub Release on manual dispatch
+        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NAME: ${{ inputs.name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_FEATURES: ${{ inputs.features }}
+          INPUT_UI_UX: ${{ inputs.ui_ux }}
+          INPUT_MISC: ${{ inputs.misc }}
+          INPUT_BANNER: ${{ inputs.banner }}
+        run: |
+          node << 'EOF'
+          const tag = String(process.env.INPUT_VERSION || '').trim();
+          if (!tag) process.exit(0);
+          const prerelease = process.env.INPUT_PRERELEASE === 'true';
+          const title = String(process.env.INPUT_NAME || '').trim() || `${prerelease ? 'Pre-release' : 'Release'} ${tag}`;
+          const toBullets = (raw) => String(raw || '')
+            .split(/\r?\n/)
+            .map((line) => line.replace(/^[-*+]\s+/, '').trim())
+            .filter(Boolean)
+            .map((line) => `- ${line}`);
+
+          const parts = [];
+          const banner = String(process.env.INPUT_BANNER || '').trim();
+          if (banner) parts.push(`<!-- banner: ${banner} -->`);
+          const feat = toBullets(process.env.INPUT_FEATURES);
+          if (feat.length) parts.push(`### Fonctionnalités\n${feat.join('\n')}`);
+          const ui = toBullets(process.env.INPUT_UI_UX);
+          if (ui.length) parts.push(`### Interface (UI/UX)\n${ui.join('\n')}`);
+          const misc = toBullets(process.env.INPUT_MISC);
+          if (misc.length) parts.push(`### Divers\n${misc.join('\n')}`);
+          const body = parts.join('\n\n');
+
+          const repo = process.env.REPO;
+          const headers = {
+            Authorization: `Bearer ${process.env.GH_TOKEN}`,
+            Accept: 'application/vnd.github+json',
+            'Content-Type': 'application/json',
+            'User-Agent': 'ticket-edu-updates-workflow'
+          };
+
+          async function run() {
+            const checkRes = await fetch(`https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, { headers });
+            if (checkRes.ok) {
+              const existing = await checkRes.json();
+              const patchRes = await fetch(`https://api.github.com/repos/${repo}/releases/${existing.id}`, {
+                method: 'PATCH',
+                headers,
+                body: JSON.stringify({ tag_name: tag, name: title, body, prerelease, draft: false })
+              });
+              if (!patchRes.ok) throw new Error(`PATCH release failed: ${patchRes.status} ${await patchRes.text()}`);
+              console.log(`Updated release ${tag}`);
+            } else if (checkRes.status === 404) {
+              const createRes = await fetch(`https://api.github.com/repos/${repo}/releases`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  tag_name: tag,
+                  name: title,
+                  body,
+                  prerelease,
+                  draft: false,
+                  target_commitish: process.env.DEFAULT_BRANCH
+                })
+              });
+              if (!createRes.ok) throw new Error(`POST release failed: ${createRes.status} ${await createRes.text()}`);
+              console.log(`Created release ${tag}`);
+            } else {
+              throw new Error(`GET release by tag failed: ${checkRes.status} ${await checkRes.text()}`);
+            }
+          }
+
+          run().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
+
+      - name: Sync updates.json from GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          node << 'EOF'
+          const fs = require('fs');
+
+          function sanitizeBannerUrl(raw) {
+            const url = String(raw || '').trim();
+            if (!url) return '';
+            if (url.startsWith('./assets/') && !url.includes('..') && !url.includes('\\') && !/[\x00-\x1f\s]/.test(url)) {
+              return url;
+            }
+            try {
+              const parsed = new URL(url);
+              if (parsed.protocol === 'https:') return parsed.href;
+            } catch (_) {}
+            return '';
+          }
+
+          function parseReleaseBody(body) {
+            const sections = { features: [], ui_ux: [], misc: [] };
+            let banner = '';
+            let current = 'misc';
+            const lines = String(body || '').split(/\r?\n/);
+
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line) continue;
+
+              const commentBanner = line.match(/^<!--\s*banner:\s*(.+?)\s*-->$/i);
+              if (commentBanner) {
+                if (!banner) banner = sanitizeBannerUrl(commentBanner[1]);
+                continue;
+              }
+
+              const mdImg = line.match(/^!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/);
+              if (mdImg && !banner) {
+                const candidate = sanitizeBannerUrl(mdImg[1]);
+                if (candidate) {
+                  banner = candidate;
+                  continue;
+                }
+              }
+
+              const heading = line.match(/^#{1,4}\s+(.+)$/);
+              if (heading) {
+                const h = heading[1].toLowerCase().trim();
+                if (/^(fonctionnalit[eé]s|features)$/.test(h)) current = 'features';
+                else if (/^(interface(\s*\(ui\/ux\))?|ui\/ux)$/.test(h)) current = 'ui_ux';
+                else current = 'misc';
+                continue;
+              }
+
+              const bullet = line.match(/^(?:[-*+]|\d+\.)\s+(.+)$/);
+              if (bullet) {
+                sections[current].push(bullet[1].trim());
+              }
+            }
+
+            return { banner, sections };
+          }
+
+          async function run() {
+            const headers = {
+              Authorization: `Bearer ${process.env.GH_TOKEN}`,
+              Accept: 'application/vnd.github+json',
+              'User-Agent': 'ticket-edu-updates-workflow'
+            };
+
+            const res = await fetch(`https://api.github.com/repos/${process.env.REPO}/releases?per_page=30`, { headers });
+            if (!res.ok) throw new Error(`GET releases failed: ${res.status} ${await res.text()}`);
+            const apiReleases = await res.json();
+
+            const liveEntries = [];
+            const liveTags = new Set();
+
+            for (const r of apiReleases) {
+              if (!r || r.draft) continue;
+              const tag = String(r.tag_name || '').trim();
+              if (!tag) continue;
+              liveTags.add(tag.toLowerCase());
+              const parsed = parseReleaseBody(r.body);
+              const defaultTitle = `${r.prerelease ? 'Pre-release' : 'Release'} ${tag}`;
+              liveEntries.push({
+                version: String(r.name || '').trim() || defaultTitle,
+                tag,
+                prerelease: Boolean(r.prerelease),
+                historical: false,
+                publishedAt: r.published_at || r.created_at || new Date().toISOString(),
+                banner: parsed.banner,
+                sections: parsed.sections
+              });
+            }
+
+            let existingReleases = [];
+            if (fs.existsSync('updates.json')) {
+              try {
+                const current = JSON.parse(fs.readFileSync('updates.json', 'utf8'));
+                if (Array.isArray(current.releases)) existingReleases = current.releases;
+              } catch (_) {}
+            }
+
+            const keptHistorical = existingReleases.filter(
+              (entry) => entry && entry.historical === true && !liveTags.has(String(entry.tag || '').trim().toLowerCase())
+            );
+
+            const combined = [...liveEntries, ...keptHistorical].sort((a, b) => {
+              const ta = Date.parse(a.publishedAt || '') || 0;
+              const tb = Date.parse(b.publishedAt || '') || 0;
+              if (tb !== ta) return tb - ta;
+              return String(b.tag || '').localeCompare(String(a.tag || ''), undefined, { numeric: true });
+            });
+
+            const topVersion = combined[0] && combined[0].version ? combined[0].version : 'Release V1.0.1';
+            const latestVersion = topVersion.replace(/\bv(\d)/, 'V$1');
+
+            const nextJson = JSON.stringify({ latestVersion, releases: combined }, null, 2) + '\n';
+            fs.writeFileSync('updates.json', nextJson, 'utf8');
+            console.log(`Synced ${combined.length} release(s), latestVersion=${latestVersion}`);
+          }
+
+          run().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
+
+      - name: Commit and push updates.json if changed
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ -z "$(git status --porcelain updates.json)" ]; then
+            echo "updates.json unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add updates.json
+          git commit -m "chore: update updates.json [skip ci]"
+          git pull --rebase origin "$DEFAULT_BRANCH"
+          git push origin "HEAD:$DEFAULT_BRANCH"

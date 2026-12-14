@@ -4,6 +4,7 @@ class LocalizationManager {
         this.defaultLang = 'fr';
         this.currentLang = this.detectInitialLanguage();
         this.translations = {};
+        this.isLoaded = false;
     }
 
     detectInitialLanguage() {
@@ -12,7 +13,7 @@ class LocalizationManager {
             return savedLang;
         }
 
-        const browserLang = navigator.language.split('-')[0];
+        const browserLang = (navigator.language || '').split('-')[0];
         if (this.supportedLanguages.includes(browserLang)) {
             return browserLang;
         }
@@ -21,8 +22,6 @@ class LocalizationManager {
     }
 
     async init() {
-        // load default if current is not default to ensure fallbacks (optional but recommended)
-        // or just load current
         await this.loadTranslations(this.currentLang);
         this.setupLanguageSwitcher();
     }
@@ -33,9 +32,9 @@ class LocalizationManager {
             if (!response.ok) throw new Error(`file not found ${lang}`);
 
             this.translations = await response.json();
+            this.isLoaded = true;
             this.applyTranslations();
 
-            // dispatch event when loaded so js can update dynamic content
             window.dispatchEvent(new Event('i18nLoaded'));
         } catch (error) {
             console.error("translation error:", error);
@@ -83,7 +82,7 @@ class LocalizationManager {
             value = value ? value[k] : null;
         }
 
-        if (!value) return key;
+        if (typeof value !== 'string') return key;
 
         Object.keys(params).forEach(p => {
             value = value.replace(`{${p}}`, params[p]);
@@ -128,7 +127,6 @@ setupLanguageSwitcher() {
         }
     }
 
-    // Nouvelle fonction appelée par les boutons de l'overlay
     changeLanguage(newLang) {
         if (this.supportedLanguages.includes(newLang)) {
             if (this.currentLang !== newLang) {
@@ -151,7 +149,6 @@ setupLanguageSwitcher() {
     }
 }
 
-// init on load
 document.addEventListener('DOMContentLoaded', () => {
     window.localeManager = new LocalizationManager();
     window.localeManager.init();

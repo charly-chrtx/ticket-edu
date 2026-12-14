@@ -1,21 +1,26 @@
 'use strict';
 
-// config
-let api_url = "https://api.ticket-edu.com";
-let ws_url = "wss://api.ticket-edu.com";
 const max_files = 10;
-const max_storage_bytes = 1.5 * 1024 * 1024 * 1024; // 1.5gb
+const max_storage_bytes = 1.5 * 1024 * 1024 * 1024;
 const animation_delay = 600;
-const max_ws_retries = 5;
-const retry_delay = 3000;
 
-// state
-let room_code = new URLSearchParams(window.location.search).get('room');
-let user_id = localStorage.getItem('userId') || crypto.randomUUID();
+const url_params = new URLSearchParams(window.location.search);
+let room_code = url_params.get('room');
+room_code = room_code ? room_code.trim().toUpperCase() : null;
+const force_guest = url_params.get('role') === 'guest';
+
+let user_id = force_guest
+    ? (sessionStorage.getItem('guestUserId') || (() => {
+        const id = crypto.randomUUID();
+        sessionStorage.setItem('guestUserId', id);
+        return id;
+    })())
+    : (localStorage.getItem('userId') || crypto.randomUUID());
 let is_admin = false;
 let is_sending = false;
 let max_tickets = 1;
 let ai_enabled = false;
+let ai_loading = false;
 let qr_instance = null;
 let csv_mode = false;
 let force_name_mode = false;
@@ -29,93 +34,81 @@ let pending_files = [];
 let current_deposit_target = null;
 let deposit_pending_file = null;
 let banned_terms = [];
-let current_xhr = null;
 let current_modal_deposit_id = null;
-let ws_retry_count = 0;
-let erroroverlay;
-let global_ws = null;
-let report_enabled = false;
-let is_connecting_cloud = false;
 let room_start_time = null;
 let stats_interval = null;
 let connected_count = 0;
 
-// crypto
+let p2p_host = null;
+let p2p_client = null;
+let is_host_mode = false;
+let current_csv_name = localStorage.getItem('my_csv_name') || '';
+let members_data = { connected: [], banned: [], csvAbsent: [] };
+const ping_alert_state = { autoTimer: null, soundTimers: [], ctx: null, keyHandler: null };
+let allow_unload = false;
+const supports_dir_picker = typeof window.showDirectoryPicker === 'function';
+const live_folder_handles = new Map();
+let pending_live_folder_handle = null;
+
 let crypto_key = null;
 
-// try to use local api first
-async function resolveApiBase() {
-    const local = 'http://localhost:3000';
-    const remote = 'https://api.ticket-edu.com';
-    const controller = new AbortController();
-    const timeoutMs = 1500;
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-        const res = await fetch(`${local}`, { method: 'GET', signal: controller.signal });
-        clearTimeout(timeout);
-        if (res.ok) {
-            api_url = local;
-        } else {
-            api_url = remote;
-        }
-    } catch (e) {
-        api_url = remote;
-    }
-
-    // derive websocket url from api_url
-    if (api_url.startsWith('https://')) {
-        ws_url = api_url.replace(/^https:/, 'wss:');
-    } else if (api_url.startsWith('http://')) {
-        ws_url = api_url.replace(/^http:/, 'ws:');
-    } else {
-        ws_url = api_url;
-    }
-    console.log('api base:', api_url, 'ws base:', ws_url);
-}
-
-// ui state
 let ui_elements = {};
 let dot_interval = null;
 
-// logs
-const log_buffer = [];
-const max_logs = 50;
-
-const original_console = {
-    log: console.log,
-    error: console.error,
-    warn: console.warn
-};
-
-// validation
-if (!room_code) {
-    window.location.href = "/";
-} else {
-    // session
-    localStorage.setItem('userId', user_id);
-    localStorage.setItem('last_room', room_code);
+function is_mobile_device() {
+    return Boolean(window.isMobile) ||
+        screen.width <= 768 ||
+        /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
 }
 
-// utils
+function get_index_url(query = '') {
+    const file = is_mobile_device() ? 'index-phone.html' : 'index.html';
+    return `./${file}${query}`;
+}
+
+if (!room_code) {
+    window.location.href = get_index_url();
+} else if (!force_guest) {
+    localStorage.setItem('userId', user_id);
+    localStorage.setItem('last_room', room_code);
+    localStorage.setItem('last_room_ts', String(Date.now()));
+}
+
+function escape_html(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function get_share_url() {
+    const u = new URL(window.location.href);
+    u.searchParams.delete('role');
+    return u.toString();
+}
 
 function format_bytes(bytes) {
-    if (bytes === 0) return '0.00 Go';
-    const sizes = ['o', 'Ko', 'Mo', 'Go', 'To'];
-    const i = Math.floor(Math.log(bytes) / Math.log(1024));
-    if (i < 3) return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' Go';
-    return `${(bytes / Math.pow(1024, i)).toFixed(2)} ${sizes[i]}`;
+    if (!bytes || bytes <= 0) return '0 Mo';
+    const ko = bytes / 1024;
+    if (ko < 1024) return `${Math.max(1, Math.round(ko))} Ko`;
+    const mo = ko / 1024;
+    if (mo < 1024) return `${mo.toFixed(1)} Mo`;
+    const go = mo / 1024;
+    return `${go.toFixed(2)} Go`;
 }
 
 function format_time_elapsed(date_string) {
     if (!date_string) return '';
     const diff = Date.now() - new Date(date_string).getTime();
-    const mins = Math.floor(diff / 60000);
+    const mins = Math.max(0, Math.floor(diff / 60000));
     const hours = Math.floor(diff / 3600000);
     const days = Math.floor(diff / 86400000);
 
-    if (days > 0) return `(${days}j)`;
-    if (hours > 0) return `(${hours}h)`;
-    return `(${mins}mins)`;
+    if (days > 0) return `(${days}${t_or('time.days', 'j')})`;
+    if (hours > 0) return `(${hours}${t_or('time.hours', 'h')})`;
+    return `(${mins}${t_or('time.mins', 'mins')})`;
 }
 
 function rgb_to_hex(rgb_str) {
@@ -140,12 +133,10 @@ function create_tag(tag, class_name, content = '', style = {}) {
 function start_stats_timer() {
     if (stats_interval) clearInterval(stats_interval);
 
-    // get element by id
     const timer_el = document.getElementById('room_timer');
     if (!timer_el || !room_start_time) return;
 
     const update = () => {
-        // calc time difference
         const diff = Date.now() - room_start_time;
         if (diff < 0) return;
 
@@ -153,7 +144,6 @@ function start_stats_timer() {
         const mins = Math.floor((diff / (1000 * 60)) % 60);
         const hours = Math.floor((diff / (1000 * 60 * 60)));
 
-        // format 00:00:00
         const pad = (n) => n.toString().padStart(2, '0');
         timer_el.textContent = `${pad(hours)}:${pad(mins)}:${pad(secs)}`;
     };
@@ -161,760 +151,6 @@ function start_stats_timer() {
     update();
     stats_interval = setInterval(update, 1000);
 }
-
-// handle click on cloud provider card
-function handle_cloud_click(provider) {
-    if (is_connecting_cloud) return;
-    
-    // visual feedback immediately
-    set_cloud_card_state(provider, 'loading');
-    
-    // trigger handshake
-    handle_cloud_handshake(provider);
-}
-
-// handle cloud provider click
-// handshake
-async function handle_cloud_handshake(provider) {
-    if (is_connecting_cloud) return;
-
-    // save state for mobile refresh (oauth redirect)
-    sessionStorage.setItem('pending_cloud_connection', 'true');
-
-    is_connecting_cloud = true;
-    if (provider !== 'nextcloud') {
-        document.body.style.cursor = 'wait';
-    }
-
-    if (!crypto_key) {
-        is_connecting_cloud = false;
-        document.body.style.cursor = 'default';
-        set_cloud_card_state(provider, "error", "Clé manquante");
-        return alert("Clé de chiffrement introuvable.");
-    }
-
-    let auth_data = {};
-
-    if (provider === 'nextcloud') {
-        const nc_url = await prompt_nextcloud_creds();
-
-        if (!nc_url) {
-            is_connecting_cloud = false;
-            document.body.style.cursor = 'default';
-            set_cloud_card_state(provider, 'idle');
-            sessionStorage.removeItem('pending_cloud_connection'); // cancel state
-            return;
-        }
-        auth_data = { url: nc_url };
-    }
-
-    try {
-        // export key
-        const raw_key = await window.crypto.subtle.exportKey("raw", crypto_key);
-        const key_arr = Array.from(new Uint8Array(raw_key));
-
-        set_cloud_card_state(provider, 'loading');
-
-        const res = await api_call('/api/cloud/handshake', 'POST', {
-            roomCode: room_code,
-            provider: provider,
-            cryptoKey: key_arr,
-            authData: auth_data,
-            basePath: 'Ticket-Edu'
-        });
-
-        if (!res) throw new notif("Réponse vide du serveur", "error");
-
-        if (res.connected || res.status === 'connected') {
-            sessionStorage.removeItem('pending_cloud_connection'); // done
-            await update_cloud_ui();
-            is_connecting_cloud = false;
-            document.body.style.cursor = 'default';
-        }
-        else if (res.redirectUrl) {
-            // redirect for mobile compatibility
-            window.location.href = res.redirectUrl;
-        }
-        else if (res.action === 'poll_required') {
-            const loginUrl = res.loginUrl;
-            const pollData = res.poll;
-
-            const loginWindow = window.open(loginUrl, '_blank', 'width=500,height=600');
-
-            const interval = setInterval(async () => {
-                try {
-                    const pollRes = await api_call('/api/cloud/nextcloud/poll', 'POST', {
-                        token: pollData.token,
-                        endpoint: pollData.endpoint,
-                        serverUrl: auth_data.url,
-                        roomCode: room_code
-                    });
-
-                    if (pollRes.status === 'success') {
-                        clearInterval(interval);
-                        if (loginWindow) loginWindow.close();
-                        sessionStorage.removeItem('pending_cloud_connection'); // done
-                        await update_cloud_ui();
-                        is_connecting_cloud = false;
-                        document.body.style.cursor = 'default';
-                    }
-                    else if (pollRes.status === 'pending') {
-                        // waiting
-                    }
-                    else {
-                        clearInterval(interval);
-                        throw new Error("Authentification refusée ou échouée");
-                    }
-                } catch (e) {
-                    clearInterval(interval);
-                    is_connecting_cloud = false;
-                    document.body.style.cursor = 'default';
-                    set_cloud_card_state(provider, "error");
-                    sessionStorage.removeItem('pending_cloud_connection'); // error
-                    console.error("Poll error:", e);
-                }
-            }, 2000);
-        }
-        else if (res.error) {
-            throw new Error(res.error);
-        }
-
-    } catch (e) {
-        is_connecting_cloud = false;
-        document.body.style.cursor = 'default';
-        set_cloud_card_state(provider, "error");
-        sessionStorage.removeItem('pending_cloud_connection'); // error
-        notif("Erreur connexion: " + e.message);
-    }
-}
-
-// update card visual state
-function set_cloud_card_state(provider, state, msg = null) {
-    // map api provider to dom id
-    let cardId = `${provider}Card`;
-    if (provider === 'google') cardId = 'googleDriveCard';
-    if (provider === 'local' || provider === 'ticket') cardId = 'ticketcloudCard';
-
-    // reset others on connect
-    if (state === 'connected') {
-        ['google', 'nextcloud', 'onedrive', 'local'].forEach(p => {
-            if (p !== provider) set_cloud_card_state(p, 'idle');
-        });
-    }
-
-    const card = document.getElementById(cardId);
-    if (!card) return;
-
-    const statusText = card.querySelector('.provider-status');
-
-    // clear classes
-    card.classList.remove('connected', 'loading', "error");
-
-    switch (state) {
-        case 'loading':
-            card.classList.add('loading');
-            statusText.textContent = "Connexion en cours...";
-            break;
-        case 'connected':
-            card.classList.add('connected');
-            statusText.textContent = "Connecté & Prêt";
-            // custom text for local
-            if (provider === 'local') statusText.textContent = "Stockage Serveur Actif";
-            break;
-        case "error":
-            card.classList.add("error");
-            statusText.textContent = msg || "Erreur de connexion";
-            break;
-        case 'idle':
-        default:
-            // idle text
-            if (provider === 'local' || provider === 'ticket') statusText.textContent = "Cliquer pour activer";
-            else statusText.textContent = "Non connecté";
-            break;
-    }
-}
-
-// sync ui with config
-async function update_cloud_ui() {
-    const cloudSection = document.getElementById('cloudSection');
-    const cloudServicesContainer = document.querySelector('.cloudservices');
-
-    if (!cloudSection) return;
-
-    const isAdmin = typeof is_admin !== 'undefined' ? is_admin : false;
-    const typeRadio = document.querySelector('input[name="AdminType"]:checked');
-    const isDepositMode = typeRadio && typeRadio.value === 'depot';
-
-    if (!isAdmin || !isDepositMode) {
-        cloudSection.style.display = 'none';
-        return;
-    }
-
-    cloudSection.style.display = 'block';
-
-    if (cloudServicesContainer) {
-        cloudServicesContainer.style.display = 'flex';
-        cloudServicesContainer.style.flexWrap = 'wrap';
-        cloudServicesContainer.style.gap = '10px';
-    }
-
-    // hide all cards first
-    const allCards = [
-        'ticketcloudCard',
-        'googleDriveCard',
-        'nextcloudCard',
-        'onedriveCard'
-    ];
-
-    allCards.forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.style.display = 'none';
-    });
-
-    try {
-        // get active providers
-        const providers = await api_call('/api/cloud/config');
-
-        if (providers && Array.isArray(providers)) {
-            if (providers.includes('google')) document.getElementById('googleDriveCard').style.display = 'flex';
-            if (providers.includes('onedrive')) document.getElementById('onedriveCard').style.display = 'flex';
-            if (providers.includes('nextcloud')) document.getElementById('nextcloudCard').style.display = 'flex';
-
-            // show local card if active
-            if (providers.includes('local')) {
-                const el = document.getElementById('ticketcloudCard');
-                if (el) el.style.display = 'flex';
-            }
-        }
-
-        // update status
-        const status = await api_call(`/api/cloud/status?roomCode=${room_code}`);
-        ['google', 'nextcloud', 'onedrive', 'local'].forEach(p => set_cloud_card_state(p, 'idle'));
-
-        if (status.connected && status.provider) {
-            set_cloud_card_state(status.provider, 'connected');
-        }
-        else if (providers && providers.includes('local')) {
-            if (!is_connecting_cloud) {
-                console.log("Auto-connecting local provider...");
-                await handle_cloud_handshake('local');
-            }
-        }
-    } catch (e) {
-        console.error("cloud status error", e);
-    }
-}
-
-
-// handshake
-async function handle_cloud_handshake(provider) {
-    if (is_connecting_cloud) return;
-
-    is_connecting_cloud = true;
-    if (provider !== 'nextcloud') {
-        document.body.style.cursor = 'wait';
-    }
-
-    if (!crypto_key) {
-        is_connecting_cloud = false;
-        document.body.style.cursor = 'default';
-        set_cloud_card_state(provider, "error", "Clé manquante");
-        return alert("Clé de chiffrement introuvable.");
-    }
-
-    let auth_data = {};
-
-    if (provider === 'nextcloud') {
-        const nc_url = await prompt_nextcloud_creds();
-
-        if (!nc_url) {
-            is_connecting_cloud = false;
-            document.body.style.cursor = 'default';
-            set_cloud_card_state(provider, 'idle');
-            return;
-        }
-        auth_data = { url: nc_url };
-    }
-
-    try {
-        // export key
-        const raw_key = await window.crypto.subtle.exportKey("raw", crypto_key);
-        const key_arr = Array.from(new Uint8Array(raw_key));
-
-        set_cloud_card_state(provider, 'loading');
-
-        const res = await api_call('/api/cloud/handshake', 'POST', {
-            roomCode: room_code,
-            provider: provider,
-            cryptoKey: key_arr,
-            authData: auth_data,
-            basePath: 'Ticket-Edu'
-        });
-
-        if (!res) throw new notif("Réponse vide du serveur", "error");
-
-        if (res.connected || res.status === 'connected') {
-            await update_cloud_ui();
-            is_connecting_cloud = false;
-            document.body.style.cursor = 'default';
-        }
-        else if (res.redirectUrl) {
-            window.open(res.redirectUrl, '_blank', 'width=500,height=600');
-            is_connecting_cloud = false;
-            document.body.style.cursor = 'default';
-        }
-        else if (res.action === 'poll_required') {
-            const loginUrl = res.loginUrl;
-            const pollData = res.poll;
-
-            const loginWindow = window.open(loginUrl, '_blank', 'width=500,height=600');
-
-
-            const interval = setInterval(async () => {
-                try {
-                    const pollRes = await api_call('/api/cloud/nextcloud/poll', 'POST', {
-                        token: pollData.token,
-                        endpoint: pollData.endpoint,
-                        serverUrl: auth_data.url,
-                        roomCode: room_code
-                    });
-
-                    if (pollRes.status === 'success') {
-                        clearInterval(interval);
-
-                        if (loginWindow) loginWindow.close();
-
-                        await update_cloud_ui();
-                        is_connecting_cloud = false;
-                        document.body.style.cursor = 'default';
-                    }
-                    else if (pollRes.status === 'pending') {
-                    }
-                    else {
-                        clearInterval(interval);
-                        throw new Error("Authentification refusée ou échouée");
-                    }
-                } catch (e) {
-                    clearInterval(interval);
-                    is_connecting_cloud = false;
-                    document.body.style.cursor = 'default';
-                    set_cloud_card_state(provider, "error");
-                    console.error("Poll error:", e);
-                }
-            }, 2000);
-
-        }
-        else if (res.error) {
-            throw new Error(res.error);
-        }
-
-    } catch (e) {
-        is_connecting_cloud = false;
-        document.body.style.cursor = 'default';
-        set_cloud_card_state(provider, "error");
-        notif("Erreur connexion: " + e.message);
-    }
-}
-
-// disconnect
-async function disconnect_cloud() {
-    if (!confirm("Arrêter la sauvegarde Cloud ?")) return;
-    try {
-        await api_call('/api/cloud/disconnect', 'POST', { roomCode: room_code });
-        update_cloud_ui();
-    } catch (e) {
-        notif("Erreur déconnexion");
-    }
-}
-
-// nextcloud modal helper
-function prompt_nextcloud_creds() {
-    return new Promise((resolve) => {
-
-        const overlay = create_tag('div', 'menu-overlay');
-        overlay.style.display = 'flex';
-
-        const box = create_tag('div', 'menu-box');
-
-        box.style.width = '500px';
-        box.style.maxWidth = '90%';
-
-        // simplified ui
-        box.innerHTML = `
-            <h3>Connexion Nextcloud</h3>
-            <form id="ncForm" class="nc-input-group" onsubmit="event.preventDefault(); document.getElementById('ncSubmit').click();">
-                <input type="text" id="ncUrl" placeholder="URL (ex: https://cloud.exemple.com)" autocomplete="url" />
-                <button type="submit" style="display:none;"></button>
-            </form>
-
-            <div class="overlay-footer" style="display:flex; justify-content:center; gap:10px;">
-                <a class="button-text" id='ncCancel' style="width: auto; padding: 0 30px; margin: 0; min-width: 140px;">
-                    <img class="icon" src="./assets/icon/png/cross.png">
-                    <span class="text">Annuler</span>
-                </a>
-                <a class="button-text" id='ncSubmit' style="width: auto; padding: 0 30px; margin: 0; min-width: 140px; background-color: #9ecaff;">
-                    <img class="icon" src="./assets/icon/png/connection.png">
-                    <span class="text">Connecter</span>
-                </a>
-            </div>
-        `;
-
-        overlay.appendChild(box);
-        document.body.appendChild(overlay);
-
-        const closeAndResolve = (value) => {
-            overlay.remove();
-            resolve(value);
-        };
-
-        document.getElementById('ncCancel').onclick = () => {
-            closeAndResolve(null);
-        };
-
-        overlay.onclick = (e) => {
-            if (e.target === overlay) {
-                closeAndResolve(null);
-            }
-        };
-
-        document.getElementById('ncSubmit').onclick = () => {
-            const url = document.getElementById('ncUrl').value.trim();
-
-            if (!url) return notif("URL requise", "error");
-
-            closeAndResolve(url);
-        };
-    });
-}
-
-// download modal logic
-function open_download_modal(deposit) {
-    current_modal_deposit_id = deposit.id;
-
-    const modal = document.getElementById('download-modal');
-    const list = document.getElementById('file-list');
-    const dl_all_btn = document.getElementById('download-all');
-
-    // cloud integration elements
-    const cloud_provider_el = ui_elements.cloudstoragesolution;
-    const cloud_account_el = ui_elements.cloudaccount;
-    const cloud_path_el = ui_elements.cloudpath;
-    const show_cloud_btn = ui_elements.showcloud;
-
-    if (!modal || !list) return;
-
-    modal.style.display = '';
-
-    // reset cloud ui defaults
-    if (cloud_provider_el) cloud_provider_el.textContent = "Stockage: Ticket Cloud";
-    if (cloud_account_el) cloud_account_el.style.display = 'none';
-    if (cloud_path_el) cloud_path_el.style.display = 'none';
-    if (show_cloud_btn) show_cloud_btn.style.display = 'none';
-
-    // populate cloud info if present
-    if (deposit.cloudProvider) {
-        if (cloud_provider_el) cloud_provider_el.textContent = `Stockage: ${deposit.cloudProvider}`;
-
-        if (deposit.cloudAccount && cloud_account_el) {
-            cloud_account_el.textContent = `Compte: ${deposit.cloudAccount}`;
-            cloud_account_el.style.display = '';
-        }
-
-        if (deposit.cloudPath && cloud_path_el) {
-            cloud_path_el.textContent = `Chemin: ${deposit.cloudPath}`;
-            cloud_path_el.style.display = '';
-        }
-
-        const hasFiles = deposit.files && deposit.files.length > 0;
-
-        if (deposit.cloudWebUrl && show_cloud_btn && hasFiles) {
-            show_cloud_btn.style.display = 'flex';
-
-            const iconImg = show_cloud_btn.querySelector('.icon');
-            if (iconImg) {
-                const providerKey = deposit.cloudProvider.toLowerCase();
-                if (providerKey.includes('google')) {
-                    iconImg.src = "./assets/icon/png/gdrive.png";
-                } else if (providerKey.includes('onedrive')) {
-                    iconImg.src = "./assets/icon/png/onedrive.png";
-                } else if (providerKey.includes('nextcloud')) {
-                    iconImg.src = "./assets/icon/png/nextcloud.png";
-                } else if (providerKey.includes('local') || providerKey.includes('ticket')) {
-                    // local icon
-                    iconImg.src = "./assets/icon/png/ticketcloud.png";
-                } else {
-                    iconImg.src = "./assets/icon/png/cloud.png";
-                }
-            }
-
-            show_cloud_btn.onclick = (e) => {
-                e.preventDefault();
-                window.open(deposit.cloudWebUrl, '_blank');
-            }
-        } else if (show_cloud_btn) {
-            show_cloud_btn.style.display = 'none';
-        }
-    }
-
-    list.innerHTML = '';
-    const files = deposit.files || [];
-
-    // remove default list styling
-    list.style.listStyle = 'none';
-    list.style.padding = '0';
-
-    if (files.length === 0) {
-        list.innerHTML = '<li style="justify-content:center; opacity:0.5; padding: 20px; text-align:center;">Aucun fichier</li>';
-        if (dl_all_btn) dl_all_btn.style.display = 'none';
-    } else {
-        if (dl_all_btn) dl_all_btn.style.display = 'flex';
-
-        files.forEach(file => {
-            const size = (file.size / (1024 * 1024)).toFixed(2);
-
-            // custom name priority
-            const original_name = file.originalName || file.name;
-            const main_name = file.customName || original_name;
-            const sub_info = file.customName ? `${original_name} • ${size} Mo` : `${size} Mo`;
-
-            const li_style = {
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '10px 20px',
-                borderRadius: '50px',
-                marginBottom: '8px',
-                border: '2px solid black',
-                background: '#fff'
-            };
-
-            const li = create_tag('li', '', '', li_style);
-
-            // content structure
-            const content_div = create_tag('div', '', `
-                <div style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:280px;" title="${main_name}">${main_name}</div>
-                <div style="font-size:0.8em; opacity:0.6; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:280px;">${sub_info}</div>
-            `, { display: 'flex', flexDirection: 'column', overflow: 'hidden', marginRight: '10px' });
-
-            const btn = create_tag('button', 'announcement-download', '<img src="./assets/icon/png/download.png" style="width:20px;">');
-            // fix button style for modal context
-            btn.style.flexShrink = '0';
-            
-            // click handler with visual feedback
-            btn.onclick = async (e) => {
-                e.preventDefault();
-
-                // disable ui
-                btn.disabled = true;
-                btn.style.opacity = '0.5';
-
-                try {
-                    // wait for download process
-                    await handle_file_download(file.id, file.originalName || file.name);
-
-                    // success icon
-                    const img = btn.querySelector('img');
-                    if (img) img.src = './assets/icon/png/download_done.png';
-
-                    // revert icon after 5s
-                    setTimeout(() => {
-                        if (img) img.src = './assets/icon/png/download.png';
-                    }, 5000);
-
-                } catch (err) {
-                    console.error("download error", err);
-                } finally {
-                    // re-enable ui
-                    btn.disabled = false;
-                    btn.style.opacity = '1';
-                }
-            };
-
-            li.appendChild(content_div);
-            li.appendChild(btn);
-            list.appendChild(li);
-        });
-
-        // download all handler
-        if (dl_all_btn) {
-            const new_btn = dl_all_btn.cloneNode(true);
-            dl_all_btn.parentNode.replaceChild(new_btn, dl_all_btn);
-
-            new_btn.onclick = async (e) => {
-                e.preventDefault();
-                const originalText = new_btn.innerHTML;
-                new_btn.innerHTML = 'Préparation du ZIP...';
-                new_btn.style.opacity = '0.7';
-                new_btn.disabled = true;
-
-                try {
-                    const zip = new JSZip();
-
-                    // get and process each file
-                    for (const file of files) {
-                        // download encrypted blob
-                        const blob_enc = await api_download(file.id);
-
-                        // decrypt blob
-                        const blob_clear = await decrypt_blob(blob_enc);
-
-                        // determine filename
-                        const original_name = file.originalName || file.name;
-                        let filename = file.customName
-                            ? `${normalize_name_segment(file.customName)}.${original_name.split('.').pop()}`
-                            : original_name;
-
-                        // add to zip
-                        zip.file(filename, blob_clear);
-                    }
-
-                    // generate zip
-                    const content = await zip.generateAsync({ type: "blob" });
-
-                    // save
-                    saveAs(content, `depot-${deposit.name || 'fichiers'}.zip`);
-
-                } catch (err) {
-                    console.error("Erreur ZIP:", err);
-                    alert("Erreur lors de la création du ZIP via le navigateur.");
-                } finally {
-                    new_btn.innerHTML = originalText;
-                    new_btn.style.opacity = '1';
-                    new_btn.disabled = false;
-                }
-            };
-        }
-    }
-
-    modal.classList.remove('hidden');
-}
-
-function setup_download_modal_listeners() {
-    const modal = document.getElementById('download-modal');
-    const close_btn = document.getElementById('close-modal');
-
-    if (close_btn && modal) {
-        close_btn.onclick = () => {
-            modal.classList.add('hidden');
-            current_modal_deposit_id = null; // reset tracker
-        };
-    }
-
-    if (modal) {
-        modal.addEventListener('click', (e) => {
-            if (e.target === modal) {
-                modal.classList.add('hidden');
-                current_modal_deposit_id = null; // reset tracker
-            }
-        });
-    }
-}
-
-// logs
-
-function capture_log(type, args) {
-    original_console[type].apply(console, args);
-    const msg = args.map(arg =>
-        typeof arg === 'object' ? JSON.stringify(arg) : String(arg)
-    ).join(' ');
-    log_buffer.push(`[${new Date().toISOString()}] [${type.toUpperCase()}] ${msg}`);
-    if (log_buffer.length > max_logs) log_buffer.shift();
-}
-
-console.log = (...args) => capture_log('log', args);
-console.error = (...args) => capture_log("error", args);
-console.warn = (...args) => capture_log('warn', args);
-
-window.onerror = (msg, source, lineno) => {
-    console.error(`Uncaught: ${msg} at ${source}:${lineno}`);
-};
-
-let current_report_ctx = 'manual';
-let last_blocked_info = null;
-
-function open_report_overlay(context, prefill_text = '') {
-    close_all_overlays(); // close settings or ai warning
-    current_report_ctx = context;
-
-    const desc = document.getElementById('bugDescription');
-    if (desc) {
-        desc.value = prefill_text ? `Erreur IA: ${prefill_text}\n\nCommentaire: ` : '';
-        // focus if manual, otherwise just show
-        if (!prefill_text) setTimeout(() => desc.focus(), 100);
-    }
-
-    toggle_overlay('bugReportOverlay', true);
-}
-
-async function submit_bug_report() {
-    const btn = document.getElementById('sendBugReport');
-    const desc = document.getElementById('bugDescription');
-    const description = desc ? desc.value.trim() : '';
-
-    if (btn) btn.classList.add('button-disabled');
-
-    let ai_context_data = null;
-    if (current_report_ctx === 'ai_blocked' && last_blocked_info) {
-        ai_context_data = {
-            user_input: last_blocked_info.input,
-            ai_response: last_blocked_info.reason
-        };
-    }
-
-    const payload = {
-        logs: log_buffer,
-        description: description,
-        context: current_report_ctx,
-        aiData: ai_context_data,
-        roomCode: room_code, // from global state
-        clientData: {
-            userAgent: navigator.userAgent,
-            url: window.location.href,
-            resolution: `${window.innerWidth}x${window.innerHeight}`
-        }
-    };
-
-    try {
-        // simulation of api call using original console to avoid loop
-        original_console.log('Sending report...', payload);
-
-        const res = await fetch(`${api_url}/api/report`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        });
-
-        if (res.ok) {
-            notif('Signalement envoyé.', 'success');
-            toggle_overlay('bugReportOverlay', false);
-            if (desc) desc.value = '';
-        } else {
-            throw new Error('Server error ' + res.status);
-        }
-    } catch (err) {
-        original_console.error('Report failed', err);
-        notif('Erreur envoi signalement.', "error");
-    } finally {
-        if (btn) btn.classList.remove('button-disabled');
-    }
-}
-
-function update_report_ui() {
-    const globalBtn = document.getElementById('openGlobalReport');
-    const aiBtn = document.getElementById('openAiReport');
-
-    if (!report_enabled) {
-        if (globalBtn) globalBtn.style.display = 'none';
-        if (aiBtn) aiBtn.style.display = 'none';
-    } else {
-        // restore display if enabled 
-        if (globalBtn) globalBtn.style.display = 'flex'; // ou 'block'
-        if (aiBtn) aiBtn.style.display = 'flex'; // ou 'flex'
-    }
-}
-
-
-// encryption
 
 async function init_crypto(room_code_str) {
     const enc = new TextEncoder();
@@ -947,36 +183,17 @@ async function decrypt_blob(blob) {
     return new Blob([decrypted_content]);
 }
 
-
-// api
-
-async function api_call(endpoint, method = "GET", body = null) {
-    try {
-        const options = { method, headers: { "Content-Type": "application/json" }, credentials: 'include' };
-        if (body) options.body = JSON.stringify(body);
-
-        const res = await fetch(`${api_url}${endpoint}`, options);
-        if (!res.ok) {
-            const data = await res.json().catch(() => ({}));
-            throw new Error(data.error || `Erreur serveur (${res.status})`);
-        }
-        if (method === "DELETE") return res.ok;
-        return await res.json();
-    } catch (e) {
-        console.error(`API Error ${method} ${endpoint}:`, e);
-        if (e.message && (e.message.includes("bloqué") || e.message.includes("blocked"))) throw e;
-        return method === "GET" ? [] : null;
+async function get_encrypted_file_blob(file_id, on_progress) {
+    if (is_admin && p2p_host) {
+        const blob = await p2p_host.getEncryptedFileBlob(file_id);
+        if (!blob) throw new Error('Fichier introuvable');
+        return blob;
     }
+    if (p2p_client) {
+        return await p2p_client.downloadEncryptedFile(file_id, on_progress);
+    }
+    throw new Error('Connexion P2P indisponible');
 }
-
-async function api_download(file_id) {
-    const res = await fetch(`${api_url}/api/files/download/${file_id}`);
-    if (!res.ok) throw new Error('Download failed');
-    return await res.blob();
-}
-
-
-// ui init
 
 function init_ui() {
     const ids = [
@@ -987,12 +204,21 @@ function init_ui() {
         'fileUploadContainer', 'adminSettingsSection', 'adminTypeSelector', 'dropArea', 'fileInput',
         'aiToggle', 'aiStatus', 'forceNameToggle', 'reportTicketOverlay',
         'loginOverlay', 'loginName', 'loginEnter', 'issueNameOverlay',
-        'nameChoicesContainer', 'csvButton', 'csvInput', 'qrcode-container'
-        , 'depositOverlay', 'depositCustomName', 'depositDropArea', 'depositFileInput', 'depositFileName', 'depositSend', 'depositCancel',
-        'bugReportOverlay', 'bugDescription', 'sendBugReport',
-        'cancelBugReport', 'openGlobalReport', 'openAiReport',
+        'nameChoicesContainer', 'csvButton', 'csvInput', 'qrcode-container',
+        'depositOverlay', 'depositCustomName', 'depositDropArea', 'depositFileInput',
+        'depositSend', 'depositCancel',
+        'cloudSection', 'openGlobalReport', 'openAiReport',
         'cloudstoragesolution', 'cloudaccount', 'cloudpath', 'showcloud',
-        'langToggle', 'languageOverlay', 'closeLangOverlay'
+        'openMembersBtn', 'membersOverlay', 'closeMembersOverlay', 'membersSearchInput',
+        'membersList', 'membersAbsentSection', 'membersAbsentList',
+        'membersBannedSection', 'membersBannedList',
+        'membersOnlineBadge', 'membersAbsentBadge', 'membersBannedBadge',
+        'liveDownloadSection', 'liveDownloadToggle', 'liveDownloadFolderRow',
+        'pickDepositFolderBtn', 'selectedFolderName', 'liveDownloadHint',
+        'undownloadedBanner', 'undownloadedBannerText', 'downloadAllPendingBtn',
+        'logoutUnsavedWarning', 'logoutUnsavedText', 'logoutDownloadAllBtn',
+        'unsavedFilesOverlay', 'unsavedModalLead', 'unsavedDepositsList',
+        'unsavedDownloadAllBtn', 'closeUnsavedOverlay', 'linkLiveFolderBtn'
     ];
 
     ids.forEach(id => {
@@ -1000,30 +226,110 @@ function init_ui() {
     });
 }
 
-// qr code logic
+function hide_server_only_ui() {
+    if (ui_elements.cloudSection) ui_elements.cloudSection.style.display = 'none';
+    if (ui_elements.openGlobalReport) {
+        const row = ui_elements.openGlobalReport.closest('.setting-row') || ui_elements.openGlobalReport.parentElement;
+        if (row) row.style.display = 'none';
+    }
+    if (ui_elements.openAiReport) ui_elements.openAiReport.style.display = 'none';
+}
+
+function update_ai_status(mode, detail = '') {
+    const el = ui_elements.aiStatus;
+    if (!el) return;
+
+    if (mode === 'ready') {
+        const txt = window.localeManager?.translate('js_dynamic.ai_active');
+        el.textContent = (txt && txt !== 'js_dynamic.ai_active')
+            ? txt
+            : 'IA locale active (DistilBERT multilingue)';
+        el.style.color = '#4CAF50';
+    } else if (mode === 'loading') {
+        el.textContent = detail
+            ? `Chargement IA locale... ${detail}`
+            : 'Chargement IA locale...';
+        el.style.color = '#2196F3';
+    } else if (mode === 'error') {
+        el.textContent = 'IA indisponible (filtre local actif)';
+        el.style.color = '#ff9800';
+    } else {
+        const txt = window.localeManager?.translate('js_dynamic.ai_disabled');
+        el.textContent = (txt && txt !== 'js_dynamic.ai_disabled')
+            ? txt
+            : 'IA désactivée (filtre local actif)';
+        el.style.color = '#ff9800';
+    }
+}
+
+async function enable_host_ai() {
+    if (!is_admin || !p2p_host || !window.TicketAI) return;
+    if (ai_loading) return;
+
+    ai_loading = true;
+    if (ui_elements.aiToggle) {
+        ui_elements.aiToggle.checked = true;
+        ui_elements.aiToggle.disabled = true;
+    }
+    update_ai_status('loading', 'initialisation...');
+
+    try {
+        await window.TicketAI.init((info) => {
+            if (!info) return;
+            const isModelFile = typeof info.file === 'string' && info.file.endsWith('.onnx');
+            if (typeof info.progress === 'number' && (isModelFile || info.status === 'progress')) {
+                const pct = Math.min(100, Math.round(info.progress));
+                if (info.total > 0) {
+                    const loadedMb = (info.loaded / (1024 * 1024)).toFixed(1);
+                    const totalMb = (info.total / (1024 * 1024)).toFixed(1);
+                    update_ai_status('loading', `${pct}% (${loadedMb} / ${totalMb} Mo)`);
+                } else {
+                    update_ai_status('loading', `${pct}%`);
+                }
+            }
+        });
+
+        p2p_host.setAiModerator((text) => window.TicketAI.moderate(text));
+        ai_enabled = true;
+        await p2p_host.updateSettings({ aiEnabled: true });
+        update_ai_status('ready');
+        notif('Modération IA locale prête !', 'success');
+    } catch (err) {
+        console.error('AI init error:', err);
+        ai_enabled = false;
+        p2p_host.setAiModerator(null);
+        if (ui_elements.aiToggle) ui_elements.aiToggle.checked = false;
+        await p2p_host.updateSettings({ aiEnabled: false }).catch(() => {});
+        update_ai_status('error');
+        notif('Impossible de charger le modèle IA local.', 'error');
+    } finally {
+        ai_loading = false;
+        if (ui_elements.aiToggle) ui_elements.aiToggle.disabled = false;
+    }
+}
+
 function render_room_qr() {
     const container = ui_elements['qrcode-container'];
     if (!container || qr_instance) return;
 
+    const share_url = get_share_url();
     const roomcode_text = document.querySelector('#copyText');
-    if (roomcode_text) roomcode_text.textContent = room_code;
+    if (roomcode_text) {
+        roomcode_text.textContent = room_code;
+        roomcode_text.addEventListener('click', () => {
+            navigator.clipboard.writeText(share_url)
+                .then(() => show_copy_feedback(roomcode_text, room_code, t_or('common.copied', 'Copié !')))
+                .catch(() => {});
+        });
+    }
 
-    roomcode_text.addEventListener('click', () => {
-        //copy and modify text to "copié" for 2 seconds
-        navigator.clipboard.writeText(window.location.href);
-        const original_text = roomcode_text.textContent;
-        roomcode_text.textContent = "Copié !";
-        setTimeout(() => {
-            roomcode_text.textContent = original_text;
-        }, 2000);
-    });
+    if (typeof QRCodeStyling === 'undefined') return;
 
-    // init qr styler
     qr_instance = new QRCodeStyling({
         width: 250,
         height: 250,
         type: "canvas",
-        data: window.location.href,
+        data: share_url,
         margin: 0,
         qrOptions: { typeNumber: "0", mode: "Byte", errorCorrectionLevel: "Q" },
         dotsOptions: { type: "extra-rounded", color: "#000000" },
@@ -1040,7 +346,8 @@ function start_dots(idx) {
     const txt = document.getElementById(`prog-txt-${idx}`);
     if (!txt) return;
 
-    const states = ['traitement.', 'traitement..', 'traitement...'];
+    const base = t_or('js_dynamic.processing', 'traitement');
+    const states = [`${base}.`, `${base}..`, `${base}...`];
     let i = 0;
     txt.textContent = states[0];
     txt.style.fontSize = '0.8em';
@@ -1058,9 +365,25 @@ function stop_dots() {
     }
 }
 
-function show_copy_feedback(element, original_text, success_text = "Copié !") {
+const copy_feedback_timers = new WeakMap();
+
+function show_copy_feedback(element, original_text, success_text = t_or('common.copied', 'Copié !')) {
+    if (!element) return;
+    const prev = copy_feedback_timers.get(element);
+    if (prev) {
+        clearTimeout(prev.timer);
+    } else {
+        //preserve initial label across rapid clicks
+        element.dataset.origCopyText = original_text;
+    }
+    const baseText = element.dataset.origCopyText ?? original_text;
     element.textContent = success_text;
-    setTimeout(() => { element.textContent = original_text; }, 2000);
+    const timer = setTimeout(() => {
+        element.textContent = baseText;
+        delete element.dataset.origCopyText;
+        copy_feedback_timers.delete(element);
+    }, 2000);
+    copy_feedback_timers.set(element, { timer });
 }
 
 function toggle_overlay(id, show) {
@@ -1070,59 +393,907 @@ function toggle_overlay(id, show) {
 
 function close_all_overlays() {
     document.querySelectorAll('.menu-overlay').forEach(el => {
-        // prevent closing login overlay if locked
         if (el.id === 'loginOverlay' && !is_admin && (csv_mode || force_name_mode) && !student_name) return;
+        if (el.id === 'download-modal') {
+            el.classList.add('hidden');
+            current_modal_deposit_id = null;
+            return;
+        }
         el.style.display = "none";
     });
 }
 
-function show_connection_error() {
-    const overlay = create_tag('div', 'menu-overlay', '', { display: 'flex', zIndex: '9999' });
-    const box = create_tag('div', 'menu-box');
-    const title = create_tag('h1', '', 'Impossible de se connecter');
-    title.style.color = '#d40000';
-    const msg = create_tag('p', '', 'La connexion au serveur a échoué. \n Attendez ou quittez la salle.');
-    msg.style.marginBottom = '20px';
-    msg.style.textAlign = 'center';
+function show_closed_overlay({ title = null, message = null, allowRetry = true } = {}) {
+    const overlay = document.getElementById('noFoundOverlay');
+    if (!overlay) return;
+    overlay.querySelectorAll('.closed-custom-msg').forEach(el => el.remove());
 
-    const btn = create_tag('a', 'button-text', `<img class="icon" src="./assets/icon/png/logout.png"><span class="text">Partir</span>`, { width: 'auto', padding: '0 30px', margin: '0', minWidth: '140px' });
-    btn.href = '/';
-    btn.onclick = (e) => {
-        e.preventDefault();
-        localStorage.removeItem('last_room');
-        window.location.href = '/';
-    };
+    const h1 = overlay.querySelector('h1');
+    const h2 = overlay.querySelector('h2');
+    const p = overlay.querySelector('p');
+    const retryBtn = document.getElementById('retryConect');
 
-    box.appendChild(title); box.appendChild(msg); box.appendChild(btn);
-    overlay.appendChild(box);
-    document.body.appendChild(overlay);
+    if (h1) {
+        if (title) {
+            h1.textContent = title;
+        } else {
+            const defTitle = window.localeManager?.translate('overlays.closed_group.title');
+            h1.textContent = (defTitle && defTitle !== 'overlays.closed_group.title') ? defTitle : 'Groupe fermé';
+        }
+    }
+
+    if (h2) {
+        h2.style.display = message ? 'none' : '';
+    }
+
+    if (p) {
+        if (message) {
+            p.textContent = message;
+        } else {
+            const defMsg = window.localeManager?.translate('overlays.closed_group.reasons');
+            p.innerHTML = (defMsg && defMsg !== 'overlays.closed_group.reasons')
+                ? escape_html(defMsg).replace(/\n/g, '<br>')
+                : '- Vérifiez votre connexion<br>- Vérifiez avec le propriétaire du groupe s\'il a fermé le groupe';
+        }
+    } else if (message) {
+        const inputBox = overlay.querySelector('.input');
+        const footer = overlay.querySelector('.overlay-footer');
+        if (inputBox) {
+            const note = create_tag('p', 'closed-custom-msg', escape_html(message), {
+                margin: '20px 0', opacity: '0.75', textAlign: 'center'
+            });
+            if (footer) inputBox.insertBefore(note, footer);
+            else inputBox.appendChild(note);
+        }
+    }
+
+    if (retryBtn) {
+        retryBtn.style.display = allowRetry ? 'flex' : 'none';
+    }
+
+    toggle_overlay('noFoundOverlay', true);
 }
 
+function show_connection_error() {
+    show_closed_overlay({ allowRetry: true });
+}
 
-// main initialization
+function t_or(key, fallback) {
+    const val = window.localeManager ? window.localeManager.translate(key) : null;
+    return (val && val !== key) ? val : fallback;
+}
 
-async function init_app() {
-    init_ui();
-    // resolve API (local first) so subsequent API calls use correct base
-    await resolveApiBase();
-    const can_proceed = await load_resources();
+function stop_ping_alert() {
+    if (ping_alert_state.autoTimer) {
+        clearTimeout(ping_alert_state.autoTimer);
+        ping_alert_state.autoTimer = null;
+    }
+    ping_alert_state.soundTimers.forEach((id) => clearTimeout(id));
+    ping_alert_state.soundTimers = [];
 
-    document.body.classList.add('loaded');
-    const code_span = document.querySelector('#codebutton .text');
-    if (code_span) code_span.textContent = room_code;
+    if (ping_alert_state.ctx) {
+        try {
+            ping_alert_state.ctx.close();
+        } catch (_) {}
+        ping_alert_state.ctx = null;
+    }
 
-    render_room_qr();
-    setup_event_listeners();
+    if (ping_alert_state.keyHandler) {
+        document.removeEventListener('keydown', ping_alert_state.keyHandler);
+        ping_alert_state.keyHandler = null;
+    }
 
-    // only start ws if no login pending
-    if (can_proceed) {
-        setup_websocket();
+    const existing = document.getElementById('pingAlertOverlay');
+    if (existing) existing.remove();
+}
+
+function play_ping_chime() {
+    const savedVolume = localStorage.getItem('savedVolume');
+    const parsedVol = Number.parseInt(savedVolume ?? '70', 10);
+    const vol = savedVolume === '0' ? 0 : Math.max(0.5, Math.min(1, (Number.isFinite(parsedVol) ? parsedVol : 70) / 100));
+    if (vol === 0) return;
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+        try {
+            if (!ping_alert_state.ctx || ping_alert_state.ctx.state === 'closed') {
+                ping_alert_state.ctx = new AudioCtx();
+            }
+            const ctx = ping_alert_state.ctx;
+            if (ctx.state === 'suspended') {
+                ctx.resume().catch(() => {});
+            }
+
+            const notes = [
+                { freq: 880, offset: 0, dur: 0.14 },
+                { freq: 1174.66, offset: 0.15, dur: 0.22 },
+                { freq: 880, offset: 0.42, dur: 0.14 },
+                { freq: 1174.66, offset: 0.57, dur: 0.25 }
+            ];
+
+            notes.forEach(({ freq, offset, dur }) => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(freq, ctx.currentTime + offset);
+                gain.gain.setValueAtTime(0.001, ctx.currentTime + offset);
+                gain.gain.exponentialRampToValueAtTime(0.28 * vol, ctx.currentTime + offset + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + dur);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(ctx.currentTime + offset);
+                osc.stop(ctx.currentTime + offset + dur + 0.02);
+            });
+            return;
+        } catch (err) {
+            console.warn('Web Audio ping fallback:', err);
+        }
+    }
+
+    const audio = new Audio('./assets/sound/success.mp3');
+    audio.volume = vol;
+    audio.play().catch(() => {});
+}
+
+function trigger_ping_alert() {
+    stop_ping_alert();
+
+    if (navigator.vibrate) {
+        try {
+            navigator.vibrate([250, 120, 250, 120, 250]);
+        } catch (_) {}
+    }
+
+    play_ping_chime();
+    ping_alert_state.soundTimers.push(setTimeout(play_ping_chime, 1800));
+    ping_alert_state.soundTimers.push(setTimeout(play_ping_chime, 3600));
+
+    const overlay = create_tag('div', 'ping-flash-overlay');
+    overlay.id = 'pingAlertOverlay';
+
+    const title = t_or('overlays.members.ping_title', 'Le professeur vous appelle !');
+    const subtitle = t_or('overlays.members.ping_subtitle', 'Votre écran clignote pour signaler votre poste.');
+    const dismissLabel = t_or('overlays.members.ping_dismiss', "C'est moi ! (Arrêter)");
+
+    const card = create_tag('div', 'ping-flash-card', `
+        <img class="ping-flash-icon" src="./assets/icon/png/airwave.png" alt="Ping">
+        <h1>${escape_html(title)}</h1>
+        <p>${escape_html(subtitle)}</p>
+        <a class="button-text" href="#" id="dismissPingAlert" style="width: auto; padding: 0 32px; margin-top: 8px; background-color: #9ecaff;">
+            <img class="icon" src="./assets/icon/png/check.png" alt="">
+            <span class="text">${escape_html(dismissLabel)}</span>
+        </a>
+    `);
+
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+
+    const dismissBtn = document.getElementById('dismissPingAlert');
+    if (dismissBtn) {
+        dismissBtn.onclick = (e) => {
+            e.preventDefault();
+            stop_ping_alert();
+        };
+    }
+
+    ping_alert_state.keyHandler = (e) => {
+        const tag = document.activeElement?.tagName;
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            stop_ping_alert();
+        } else if ((e.key === ' ' || e.key === 'Enter') && tag !== 'INPUT' && tag !== 'TEXTAREA') {
+            e.preventDefault();
+            stop_ping_alert();
+        }
+    };
+    document.addEventListener('keydown', ping_alert_state.keyHandler);
+
+    ping_alert_state.autoTimer = setTimeout(stop_ping_alert, 7000);
+}
+
+function render_members_modal() {
+    if (!is_admin || !p2p_host) return;
+
+    members_data = p2p_host.getMembersList();
+
+    const listEl = ui_elements.membersList || document.getElementById('membersList');
+    const absentSec = ui_elements.membersAbsentSection || document.getElementById('membersAbsentSection');
+    const absentListEl = ui_elements.membersAbsentList || document.getElementById('membersAbsentList');
+    const bannedSec = ui_elements.membersBannedSection || document.getElementById('membersBannedSection');
+    const bannedListEl = ui_elements.membersBannedList || document.getElementById('membersBannedList');
+    const onlineBadge = ui_elements.membersOnlineBadge || document.getElementById('membersOnlineBadge');
+    const absentBadge = ui_elements.membersAbsentBadge || document.getElementById('membersAbsentBadge');
+    const bannedBadge = ui_elements.membersBannedBadge || document.getElementById('membersBannedBadge');
+    const searchEl = ui_elements.membersSearchInput || document.getElementById('membersSearchInput');
+
+    if (!listEl) return;
+
+    const query = window.TicketP2P.normalizeText(searchEl ? searchEl.value : '');
+    const connected = members_data.connected || [];
+    const banned = members_data.banned || [];
+    const csvAbsent = members_data.csvAbsent || [];
+
+    if (onlineBadge) {
+        onlineBadge.textContent = `${connected.length} connecté${connected.length > 1 ? 's' : ''}`;
+    }
+    if (absentBadge) {
+        if (csv_mode) {
+            absentBadge.style.display = 'inline-flex';
+            absentBadge.textContent = `${csvAbsent.length} absent${csvAbsent.length > 1 ? 's' : ''}`;
+        } else {
+            absentBadge.style.display = 'none';
+        }
+    }
+    if (bannedBadge) {
+        if (banned.length > 0) {
+            bannedBadge.style.display = 'inline-flex';
+            bannedBadge.textContent = `${banned.length} banni${banned.length > 1 ? 's' : ''}`;
+        } else {
+            bannedBadge.style.display = 'none';
+        }
+    }
+
+    const filteredConnected = query
+        ? connected.filter((m) => window.TicketP2P.normalizeText(m.displayName).includes(query))
+        : connected;
+
+    listEl.innerHTML = '';
+    if (filteredConnected.length === 0) {
+        const emptyText = t_or('overlays.members.empty', '<Aucun élève connecté>');
+        listEl.appendChild(create_tag('div', 'members-empty', escape_html(emptyText)));
+    } else {
+        const pingTxt = t_or('overlays.members.ping', 'Ping');
+        const kickTxt = t_or('overlays.members.kick', 'Kick');
+        const banTxt = t_or('overlays.members.ban', 'Ban');
+
+        filteredConnected.forEach((m) => {
+            const card = create_tag('div', 'member-card');
+            const metaText = `${m.activeTickets} ticket${m.activeTickets > 1 ? 's' : ''} en cours • ${m.totalTickets} au total`;
+
+            const info = create_tag('div', 'member-info', `
+                <span class="member-status-dot"></span>
+                <div class="member-text-stack">
+                    <span class="member-name" title="${escape_html(m.displayName)}">${escape_html(m.displayName)}</span>
+                    <span class="member-meta">${escape_html(metaText)}</span>
+                </div>
+            `);
+
+            const actions = create_tag('div', 'member-actions');
+
+            const pingBtn = create_tag('button', 'member-action-btn member-btn-ping',
+                `<img src="./assets/icon/png/airwave.png" alt=""><span>${escape_html(pingTxt)}</span>`
+            );
+            pingBtn.title = 'Faire sonner et clignoter son écran';
+            pingBtn.onclick = () => {
+                const ok = p2p_host.pingUser(m.userId);
+                if (ok) {
+                    const labelSpan = pingBtn.querySelector('span');
+                    if (labelSpan) labelSpan.textContent = 'Pingué !';
+                    setTimeout(() => {
+                        if (labelSpan) labelSpan.textContent = pingTxt;
+                    }, 1500);
+                    notif(`Ping envoyé à ${m.displayName}`, 'info');
+                } else {
+                    notif(`${m.displayName} n'est plus connecté.`, 'error');
+                }
+            };
+
+            const kickBtn = create_tag('button', 'member-action-btn member-btn-kick',
+                `<img src="./assets/icon/png/logout.png" alt=""><span>${escape_html(kickTxt)}</span>`
+            );
+            kickBtn.title = 'Exclure temporairement de la salle';
+            kickBtn.onclick = () => {
+                if (!confirm(`Exclure "${m.displayName}" de la salle ?`)) return;
+                p2p_host.kickUser(m.userId);
+                notif(`${m.displayName} a été exclu.`, 'info');
+            };
+
+            const banBtn = create_tag('button', 'member-action-btn member-btn-ban',
+                `<img src="./assets/icon/png/cross.png" alt=""><span>${escape_html(banTxt)}</span>`
+            );
+            banBtn.title = 'Bannir définitivement de cette salle';
+            banBtn.onclick = async () => {
+                if (!confirm(`Bannir "${m.displayName}" de cette salle ?\nCet élève ne pourra plus rejoindre la salle.`)) return;
+                await p2p_host.banUser(m.userId, m.displayName);
+                notif(`${m.displayName} a été banni.`, 'info');
+            };
+
+            actions.appendChild(pingBtn);
+            actions.appendChild(kickBtn);
+            actions.appendChild(banBtn);
+            card.appendChild(info);
+            card.appendChild(actions);
+            listEl.appendChild(card);
+        });
+    }
+
+    if (absentSec && absentListEl) {
+        const filteredAbsent = query
+            ? csvAbsent.filter((n) => window.TicketP2P.normalizeText(n).includes(query))
+            : csvAbsent;
+        if (csv_mode && filteredAbsent.length > 0) {
+            absentSec.style.display = 'block';
+            absentListEl.innerHTML = '';
+            filteredAbsent.forEach((name) => {
+                const card = create_tag('div', 'member-card');
+                card.style.opacity = '0.75';
+                card.innerHTML = `
+                    <div class="member-info">
+                        <span class="member-status-dot absent"></span>
+                        <div class="member-text-stack">
+                            <span class="member-name">${escape_html(name)}</span>
+                            <span class="member-meta">Absent (CSV)</span>
+                        </div>
+                    </div>
+                `;
+                absentListEl.appendChild(card);
+            });
+        } else {
+            absentSec.style.display = 'none';
+            absentListEl.innerHTML = '';
+        }
+    }
+
+    if (bannedSec && bannedListEl) {
+        const filteredBanned = query
+            ? banned.filter((b) => window.TicketP2P.normalizeText(b.name).includes(query))
+            : banned;
+        if (filteredBanned.length > 0) {
+            bannedSec.style.display = 'block';
+            bannedListEl.innerHTML = '';
+            const unbanTxt = t_or('overlays.members.unban', 'Débannir');
+
+            filteredBanned.forEach((b) => {
+                const card = create_tag('div', 'member-card');
+                const info = create_tag('div', 'member-info', `
+                    <span class="member-status-dot banned"></span>
+                    <div class="member-text-stack">
+                        <span class="member-name">${escape_html(b.name || 'Élève')}</span>
+                        <span class="member-meta">Banni</span>
+                    </div>
+                `);
+
+                const actions = create_tag('div', 'member-actions');
+                const unbanBtn = create_tag('button', 'member-action-btn member-btn-unban',
+                    `<img src="./assets/icon/png/check.png" alt=""><span>${escape_html(unbanTxt)}</span>`
+                );
+                unbanBtn.onclick = async () => {
+                    await p2p_host.unbanUser(b.userId);
+                    notif(`${b.name || 'Élève'} a été débanni.`, 'success');
+                };
+
+                actions.appendChild(unbanBtn);
+                card.appendChild(info);
+                card.appendChild(actions);
+                bannedListEl.appendChild(card);
+            });
+        } else {
+            bannedSec.style.display = 'none';
+            bannedListEl.innerHTML = '';
+        }
     }
 }
 
-async function load_resources() {
+function sanitize_disk_filename(name) {
+    return String(name || 'fichier').replace(/[\\/:*?"<>|]/g, '_');
+}
+
+function get_deposit_file_download_name(file) {
+    const original_name = file.originalName || file.name || 'fichier';
+    const ext = original_name.includes('.') ? '.' + original_name.split('.').pop() : '';
+    const raw_name = file.customName
+        ? `${normalize_name_segment(file.customName) || 'fichier'}${ext}`
+        : original_name;
+    return sanitize_disk_filename(raw_name);
+}
+
+async function resolve_unique_dir_filename(dirHandle, desiredName) {
+    const dotIdx = desiredName.lastIndexOf('.');
+    const base = dotIdx > 0 ? desiredName.slice(0, dotIdx) : desiredName;
+    const ext = dotIdx > 0 ? desiredName.slice(dotIdx) : '';
+
+    let candidate = desiredName;
+    let counter = 2;
+    while (counter < 200) {
+        try {
+            await dirHandle.getFileHandle(candidate, { create: false });
+            candidate = `${base} (${counter})${ext}`;
+            counter++;
+        } catch (err) {
+            return candidate;
+        }
+    }
+    return `${base}_${Date.now()}${ext}`;
+}
+
+async function write_blob_to_directory(dirHandle, desiredName, blob) {
+    if (!dirHandle) throw new Error('Dossier non sélectionné');
+    if (typeof dirHandle.queryPermission === 'function') {
+        let perm = await dirHandle.queryPermission({ mode: 'readwrite' });
+        if (perm === 'prompt' && typeof dirHandle.requestPermission === 'function') {
+            perm = await dirHandle.requestPermission({ mode: 'readwrite' });
+        }
+        if (perm !== 'granted') {
+            throw new Error('Permission d\'écriture refusée sur le dossier');
+        }
+    }
+
+    const finalName = await resolve_unique_dir_filename(dirHandle, desiredName);
+    const fileHandle = await dirHandle.getFileHandle(finalName, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(blob);
+    await writable.close();
+    return finalName;
+}
+
+function reset_live_download_form_ui() {
+    pending_live_folder_handle = null;
+    if (ui_elements.liveDownloadToggle) {
+        ui_elements.liveDownloadToggle.checked = false;
+    }
+    update_live_download_form_ui();
+}
+
+function update_live_download_form_ui() {
+    const toggle = ui_elements.liveDownloadToggle;
+    const row = ui_elements.liveDownloadFolderRow;
+    const pickBtn = ui_elements.pickDepositFolderBtn;
+    const label = ui_elements.selectedFolderName;
+    const hint = ui_elements.liveDownloadHint;
+    if (!toggle || !row) return;
+
+    const active = toggle.checked;
+    row.style.display = active ? 'flex' : 'none';
+    if (hint) hint.style.display = active ? 'block' : 'none';
+
+    if (supports_dir_picker) {
+        if (pickBtn) pickBtn.style.display = 'inline-flex';
+        if (label) {
+            if (pending_live_folder_handle) {
+                label.textContent = `📁 ${pending_live_folder_handle.name}`;
+                label.classList.add('active');
+            } else {
+                label.textContent = 'Aucun dossier sélectionné';
+                label.classList.remove('active');
+            }
+        }
+        if (hint) {
+            hint.textContent = 'Chaque fichier rendu sera enregistré automatiquement dans ce dossier dès son envoi.';
+        }
+    } else {
+        if (pickBtn) pickBtn.style.display = 'none';
+        if (label) {
+            label.textContent = 'Téléchargements du navigateur';
+            label.classList.add('active');
+        }
+        if (hint) {
+            hint.textContent = 'Votre navigateur ne supporte pas le choix de dossier : les fichiers seront téléchargés automatiquement.';
+        }
+    }
+}
+
+async function handle_live_deposit_file(deposit, fileMeta, encryptedBlob) {
+    if (!is_admin || !p2p_host || !deposit || !deposit.liveDownload) return;
+
+    try {
+        const blob_clear = await decrypt_blob(encryptedBlob);
+        const filename = get_deposit_file_download_name(fileMeta);
+        const dirHandle = live_folder_handles.get(deposit.id);
+
+        if (dirHandle) {
+            const savedName = await write_blob_to_directory(dirHandle, filename, blob_clear);
+            await p2p_host.markFilesDownloaded(deposit.id, [fileMeta.id]);
+            notif(`📁 "${savedName}" enregistré dans ${dirHandle.name}`, 'success');
+            return;
+        }
+
+        if (!supports_dir_picker) {
+            const url = URL.createObjectURL(blob_clear);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            await p2p_host.markFilesDownloaded(deposit.id, [fileMeta.id]);
+            notif(`📥 "${filename}" téléchargé automatiquement`, 'success');
+            return;
+        }
+
+        notif(`⚠️ Dossier en direct déconnecté pour "${deposit.name}" — ouvrez le dépôt pour le reconnecter ou télécharger le .zip.`, 'error');
+    } catch (err) {
+        console.warn('Live deposit save failed:', err);
+        notif(`⚠️ Échec de l'enregistrement en direct (${err.message || 'erreur'}). Pensez à télécharger le .zip.`, 'error');
+    }
+}
+
+async function save_pending_files_to_folder(deposit, dirHandle) {
+    if (!deposit || !dirHandle || !Array.isArray(deposit.files)) return 0;
+    const pending = deposit.files.filter((f) => f.downloaded !== true);
+    if (pending.length === 0) return 0;
+
+    const savedIds = [];
+    for (const file of pending) {
+        const blob_enc = await get_encrypted_file_blob(file.id);
+        const blob_clear = await decrypt_blob(blob_enc);
+        const filename = get_deposit_file_download_name(file);
+        await write_blob_to_directory(dirHandle, filename, blob_clear);
+        savedIds.push(file.id);
+    }
+
+    if (savedIds.length > 0 && p2p_host) {
+        await p2p_host.markFilesDownloaded(deposit.id, savedIds);
+    }
+    return savedIds.length;
+}
+
+async function download_all_pending_deposits_zip(buttonEl = null) {
+    if (!is_admin || !p2p_host) return false;
+    const allDeposits = (deposits_list || []).filter((d) => Array.isArray(d.files) && d.files.length > 0);
+    if (allDeposits.length === 0) {
+        notif('Aucun fichier à télécharger.', 'info');
+        return false;
+    }
+
+    const originalHtml = buttonEl ? buttonEl.innerHTML : null;
+    if (buttonEl) {
+        buttonEl.classList.add('button-disabled');
+        const txt = buttonEl.querySelector('.text, span');
+        if (txt) txt.textContent = 'Préparation du ZIP...';
+    }
+
+    try {
+        const zip = new JSZip();
+        const downloadedByDeposit = new Map();
+
+        for (const dep of allDeposits) {
+            const folderName = sanitize_disk_filename(dep.name || 'depot');
+            const usedNames = new Set();
+            const ids = [];
+
+            for (const file of dep.files) {
+                const blob_enc = await get_encrypted_file_blob(file.id);
+                const blob_clear = await decrypt_blob(blob_enc);
+                let filename = get_deposit_file_download_name(file);
+
+                if (usedNames.has(filename.toLowerCase())) {
+                    const dotIdx = filename.lastIndexOf('.');
+                    const base = dotIdx > 0 ? filename.slice(0, dotIdx) : filename;
+                    const ext = dotIdx > 0 ? filename.slice(dotIdx) : '';
+                    let k = 2;
+                    while (usedNames.has(`${base} (${k})${ext}`.toLowerCase())) k++;
+                    filename = `${base} (${k})${ext}`;
+                }
+                usedNames.add(filename.toLowerCase());
+
+                zip.file(`${folderName}/${filename}`, blob_clear);
+                ids.push(file.id);
+            }
+
+            if (ids.length > 0) {
+                downloadedByDeposit.set(dep.id, ids);
+            }
+        }
+
+        const content = await zip.generateAsync({ type: 'blob' });
+        saveAs(content, `ticket-${room_code}-depots.zip`);
+
+        for (const [depId, ids] of downloadedByDeposit.entries()) {
+            await p2p_host.markFilesDownloaded(depId, ids);
+        }
+
+        toggle_overlay('unsavedFilesOverlay', false);
+        notif('Tous les dépôts ont été téléchargés !', 'success');
+        return true;
+    } catch (err) {
+        console.error('Erreur ZIP global:', err);
+        notif('Erreur lors de la création du ZIP.', 'error');
+        return false;
+    } finally {
+        if (buttonEl) {
+            buttonEl.classList.remove('button-disabled');
+            if (originalHtml !== null) buttonEl.innerHTML = originalHtml;
+        }
+    }
+}
+
+function render_unsaved_warning_modal() {
+    if (!is_admin || !p2p_host) return;
+    const summary = p2p_host.getUndownloadedSummary();
+    const listEl = ui_elements.unsavedDepositsList || document.getElementById('unsavedDepositsList');
+    const leadEl = ui_elements.unsavedModalLead || document.getElementById('unsavedModalLead');
+
+    if (leadEl) {
+        const count = summary.undownloadedCount;
+        leadEl.textContent = `Attention : ${count} fichier${count > 1 ? 's' : ''} déposé${count > 1 ? 's' : ''} par les élèves n'${count > 1 ? 'ont' : 'a'} pas encore été téléchargé${count > 1 ? 's' : ''} (ou n'est pas dans le dernier .zip). Si vous fermez la salle maintenant, ${count > 1 ? 'ils seront perdus' : 'il sera perdu'} !`;
+    }
+
+    if (listEl) {
+        listEl.innerHTML = '';
+        summary.depositsWithPending.forEach((d) => {
+            const row = create_tag('div', 'unsaved-deposit-row', `
+                <span>${escape_html(d.name)}</span>
+                <span>${d.pendingCount} fichier${d.pendingCount > 1 ? 's' : ''} à récupérer</span>
+            `);
+            listEl.appendChild(row);
+        });
+    }
+}
+
+function update_undownloaded_ui() {
+    if (!is_admin || !p2p_host) {
+        document.title = 'Ticket';
+        return;
+    }
+
+    const summary = p2p_host.getUndownloadedSummary();
+    const count = summary.undownloadedCount;
+
+    document.title = count > 0 ? `⚠️ (${count} à télécharger) Ticket` : 'Ticket';
+
+    const banner = ui_elements.undownloadedBanner || document.getElementById('undownloadedBanner');
+    const bannerTxt = ui_elements.undownloadedBannerText || document.getElementById('undownloadedBannerText');
+    if (banner) {
+        if (count > 0) {
+            banner.style.display = 'flex';
+            if (bannerTxt) {
+                bannerTxt.textContent = `⚠️ ${count} fichier${count > 1 ? 's' : ''} déposé${count > 1 ? 's' : ''} non téléchargé${count > 1 ? 's' : ''} !`;
+            }
+        } else {
+            banner.style.display = 'none';
+        }
+    }
+
+    const logoutWarn = ui_elements.logoutUnsavedWarning || document.getElementById('logoutUnsavedWarning');
+    const logoutTxt = ui_elements.logoutUnsavedText || document.getElementById('logoutUnsavedText');
+    if (logoutWarn) {
+        if (count > 0) {
+            logoutWarn.style.display = 'block';
+            if (logoutTxt) {
+                const names = summary.depositsWithPending.map((d) => `${d.name} (${d.pendingCount})`).join(', ');
+                logoutTxt.textContent = `Il reste ${count} fichier${count > 1 ? 's' : ''} non téléchargé${count > 1 ? 's' : ''} (${names}). Téléchargez le .zip avant de fermer la salle !`;
+            }
+        } else {
+            logoutWarn.style.display = 'none';
+        }
+    }
+
+    const unsavedOv = ui_elements.unsavedFilesOverlay || document.getElementById('unsavedFilesOverlay');
+    if (unsavedOv && unsavedOv.style.display === 'flex') {
+        if (count > 0) {
+            render_unsaved_warning_modal();
+        } else {
+            toggle_overlay('unsavedFilesOverlay', false);
+        }
+    }
+}
+
+function open_download_modal(deposit) {
+    current_modal_deposit_id = deposit.id;
+
+    const modal = document.getElementById('download-modal');
+    const list = document.getElementById('file-list');
+    const dl_all_btn = document.getElementById('download-all');
+    const link_folder_btn = document.getElementById('linkLiveFolderBtn');
+
+    const cloud_provider_el = ui_elements.cloudstoragesolution;
+    const cloud_account_el = ui_elements.cloudaccount;
+    const cloud_path_el = ui_elements.cloudpath;
+    const show_cloud_btn = ui_elements.showcloud;
+
+    if (!modal || !list) return;
+
+    modal.style.display = '';
+
+    const activeHandle = live_folder_handles.get(deposit.id);
+    if (cloud_provider_el) {
+        if (deposit.liveDownload && activeHandle) {
+            cloud_provider_el.textContent = `Dossier en direct : 📁 ${activeHandle.name}`;
+        } else if (deposit.liveDownload && supports_dir_picker) {
+            cloud_provider_el.textContent = `Dossier en direct : déconnecté (${deposit.liveFolderName || 'reconnexion requise'})`;
+        } else if (deposit.liveDownload) {
+            cloud_provider_el.textContent = 'Téléchargement en direct : automatique (navigateur)';
+        } else {
+            const p2p_label = window.localeManager
+                ? window.localeManager.translate('overlays.download_modal.p2p_storage')
+                : 'Stockage : Navigateur du prof (P2P)';
+            cloud_provider_el.textContent = p2p_label === 'overlays.download_modal.p2p_storage'
+                ? 'Stockage : Navigateur du prof (P2P)'
+                : p2p_label;
+        }
+    }
+    if (cloud_account_el) cloud_account_el.style.display = 'none';
+    if (cloud_path_el) cloud_path_el.style.display = 'none';
+    if (show_cloud_btn) show_cloud_btn.style.display = 'none';
+
+    if (link_folder_btn) {
+        if (is_admin && supports_dir_picker) {
+            link_folder_btn.style.display = 'flex';
+            const span = link_folder_btn.querySelector('.text');
+            if (span) {
+                span.textContent = activeHandle ? 'Changer dossier' : 'Dossier en direct';
+            }
+            link_folder_btn.onclick = async (e) => {
+                e.preventDefault();
+                try {
+                    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+                    live_folder_handles.set(deposit.id, handle);
+                    await p2p_host.updateDepositLiveConfig(deposit.id, {
+                        liveDownload: true,
+                        liveFolderName: handle.name
+                    });
+                    const countSaved = await save_pending_files_to_folder(deposit, handle);
+                    if (countSaved > 0) {
+                        notif(`📁 ${countSaved} fichier(s) enregistré(s) dans ${handle.name}`, 'success');
+                    } else {
+                        notif(`📁 Dossier en direct activé : ${handle.name}`, 'success');
+                    }
+                } catch (err) {
+                    if (err && err.name !== 'AbortError') {
+                        notif('Impossible d\'accéder au dossier.', 'error');
+                    }
+                }
+            };
+        } else {
+            link_folder_btn.style.display = 'none';
+        }
+    }
+
+    list.innerHTML = '';
+    const files = deposit.files || [];
+
+    list.style.listStyle = 'none';
+    list.style.padding = '0';
+
+    if (files.length === 0) {
+        list.innerHTML = '<li style="justify-content:center; opacity:0.5; padding: 20px; text-align:center;">Aucun fichier</li>';
+        if (dl_all_btn) dl_all_btn.style.display = 'none';
+    } else {
+        if (dl_all_btn) dl_all_btn.style.display = 'flex';
+
+        files.forEach(file => {
+            const size = ((file.size || 0) / (1024 * 1024)).toFixed(2);
+            const original_name = file.originalName || file.name || 'fichier';
+            const main_name = file.customName || original_name;
+            const sub_info = file.customName ? `${original_name} • ${size} Mo` : `${size} Mo`;
+            const status_badge = is_admin
+                ? (file.downloaded === true
+                    ? '<span class="file-saved-badge">✓ Téléchargé</span>'
+                    : '<span class="file-pending-badge">À télécharger</span>')
+                : '';
+
+            const li_style = {
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                padding: '10px 20px',
+                borderRadius: '50px',
+                marginBottom: '8px',
+                border: '2px solid black',
+                background: '#fff',
+                color: '#000'
+            };
+
+            const li = create_tag('li', '', '', li_style);
+
+            const content_div = create_tag('div', '', `
+                <div style="font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:280px;" title="${escape_html(main_name)}">${escape_html(main_name)}${status_badge}</div>
+                <div style="font-size:0.8em; opacity:0.6; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:280px;">${escape_html(sub_info)}</div>
+            `, { display: 'flex', flexDirection: 'column', overflow: 'hidden', marginRight: '10px' });
+
+            const btn = create_tag('button', 'announcement-download', '<img src="./assets/icon/png/download.png" style="width:20px;">');
+            btn.style.flexShrink = '0';
+
+            btn.onclick = async (e) => {
+                e.preventDefault();
+                btn.disabled = true;
+                btn.style.opacity = '0.5';
+
+                try {
+                    const dl_name = get_deposit_file_download_name(file);
+                    const ok = await handle_file_download(file.id, dl_name);
+                    if (ok) {
+                        if (is_admin && p2p_host) {
+                            await p2p_host.markFilesDownloaded(deposit.id, [file.id]);
+                        }
+
+                        const img = btn.querySelector('img');
+                        if (img) img.src = './assets/icon/png/download_done.png';
+
+                        setTimeout(() => {
+                            if (img) img.src = './assets/icon/png/download.png';
+                        }, 5000);
+                    }
+                } catch (err) {
+                    console.error("download error", err);
+                } finally {
+                    btn.disabled = false;
+                    btn.style.opacity = '1';
+                }
+            };
+
+            li.appendChild(content_div);
+            li.appendChild(btn);
+            list.appendChild(li);
+        });
+
+        if (dl_all_btn) {
+            dl_all_btn.classList.remove('button-disabled');
+            dl_all_btn.onclick = async (e) => {
+                e.preventDefault();
+                if (dl_all_btn.classList.contains('button-disabled')) return;
+                const originalText = dl_all_btn.innerHTML;
+                dl_all_btn.innerHTML = 'Préparation du ZIP...';
+                dl_all_btn.classList.add('button-disabled');
+
+                try {
+                    const zip = new JSZip();
+                    const usedNames = new Set();
+
+                    for (const file of files) {
+                        const blob_enc = await get_encrypted_file_blob(file.id);
+                        const blob_clear = await decrypt_blob(blob_enc);
+                        let filename = get_deposit_file_download_name(file);
+                        if (usedNames.has(filename.toLowerCase())) {
+                            const dotIdx = filename.lastIndexOf('.');
+                            const base = dotIdx > 0 ? filename.slice(0, dotIdx) : filename;
+                            const ext = dotIdx > 0 ? filename.slice(dotIdx) : '';
+                            let k = 2;
+                            while (usedNames.has(`${base} (${k})${ext}`.toLowerCase())) k++;
+                            filename = `${base} (${k})${ext}`;
+                        }
+                        usedNames.add(filename.toLowerCase());
+                        zip.file(filename, blob_clear);
+                    }
+
+                    const content = await zip.generateAsync({ type: "blob" });
+                    saveAs(content, `depot-${sanitize_disk_filename(deposit.name || 'fichiers')}.zip`);
+
+                    if (is_admin && p2p_host) {
+                        await p2p_host.markFilesDownloaded(deposit.id, files.map((f) => f.id));
+                    }
+                } catch (err) {
+                    console.error("Erreur ZIP:", err);
+                    notif(t_or('notifications.zip_error', 'Erreur lors de la création du ZIP via le navigateur.'), 'error');
+                } finally {
+                    dl_all_btn.innerHTML = originalText;
+                    dl_all_btn.classList.remove('button-disabled');
+                }
+            };
+        }
+    }
+
+    modal.classList.remove('hidden');
+}
+
+function setup_download_modal_listeners() {
+    const modal = document.getElementById('download-modal');
+    const close_btn = document.getElementById('close-modal');
+
+    if (close_btn && modal) {
+        close_btn.onclick = (e) => {
+            e.preventDefault();
+            modal.classList.add('hidden');
+            current_modal_deposit_id = null;
+        };
+    }
+
+    if (modal) {
+        modal.addEventListener('click', (e) => {
+            if (e.target === modal) {
+                modal.classList.add('hidden');
+                current_modal_deposit_id = null;
+            }
+        });
+    }
+}
+
+async function init_app() {
+    init_ui();
+    hide_server_only_ui();
+
     await init_crypto(room_code);
-    const proceed = await check_permissions(); // returns false if login required
 
     try {
         const res = await fetch(`./assets/filter.json?cb=${Date.now()}`);
@@ -1132,235 +1303,345 @@ async function load_resources() {
         console.error("Filter load error", e);
     }
 
-    if (proceed) {
-        await sync_announcements();
-        await sync_deposits();
-        await render_tickets();
+    document.body.classList.add('loaded');
+    const code_span = document.querySelector('#codebutton .text');
+    if (code_span) code_span.textContent = room_code;
+
+    render_room_qr();
+    setup_event_listeners();
+
+    is_host_mode = !force_guest && window.TicketDB.isHostedRoom(room_code, user_id);
+
+    if (is_host_mode) {
+        update_logout_host_message();
+        p2p_host = new window.TicketP2P.P2PHost(room_code, user_id, banned_terms, {
+            onHostReady: (state) => {
+                set_admin_mode(true);
+                apply_room_state(state, false);
+                notif(`Salle hébergée en P2P (${room_code})`, 'success');
+                if (state.aiEnabled) {
+                    enable_host_ai();
+                }
+            },
+            onStateChange: (state) => {
+                apply_room_state(state, true);
+            },
+            onPresenceChange: (count) => {
+                connected_count = count;
+                const settings_users = document.getElementById('user_count');
+                if (settings_users) settings_users.textContent = connected_count;
+            },
+            onMembersChange: (members) => {
+                members_data = members;
+                const membersOv = ui_elements.membersOverlay || document.getElementById('membersOverlay');
+                if (membersOv && membersOv.style.display === 'flex') {
+                    render_members_modal();
+                }
+            },
+            onDepositFileReceived: (deposit, fileMeta, encryptedBlob) => {
+                handle_live_deposit_file(deposit, fileMeta, encryptedBlob);
+            },
+            onHostError: (err) => {
+                console.error('Host startup error:', err);
+                notif('Impossible d\'héberger la salle P2P.', 'error');
+                show_connection_error();
+            }
+        });
+
+        try {
+            await p2p_host.start();
+        } catch (err) {
+            console.error('Host init failed:', err);
+            notif('Erreur lors du démarrage de la salle.', 'error');
+            show_connection_error();
+        }
+    } else {
+        p2p_client = new window.TicketP2P.P2PClient(room_code, user_id, student_name, {
+            onStateSync: (state) => {
+                toggle_overlay('noFoundOverlay', false);
+                set_admin_mode(false);
+                apply_room_state(state, true);
+            },
+            onPresenceUpdate: (count) => {
+                connected_count = count;
+                const settings_users = document.getElementById('user_count');
+                if (settings_users) settings_users.textContent = connected_count;
+            },
+            onRoomClosed: () => {
+                localStorage.removeItem('last_room');
+                localStorage.removeItem('last_room_ts');
+                show_connection_error();
+            },
+            onNotFound: () => {
+                allow_unload = true;
+                localStorage.removeItem('last_room');
+                localStorage.removeItem('last_room_ts');
+                window.location.href = get_index_url('?error=notfound');
+            },
+            onConnectionFailed: () => {
+                show_connection_error();
+            },
+            onReconnecting: (attempt) => {
+                console.warn(`Reconnexion P2P en cours (${attempt})...`);
+            },
+            onPing: () => {
+                trigger_ping_alert();
+            },
+            onKicked: (reason) => {
+                localStorage.removeItem('last_room');
+                localStorage.removeItem('last_room_ts');
+                show_closed_overlay({
+                    title: t_or('overlays.members.kicked_title', 'Exclu de la salle'),
+                    message: reason || 'Vous avez été exclu de la salle par le professeur.',
+                    allowRetry: true
+                });
+            },
+            onBanned: (reason) => {
+                localStorage.removeItem('last_room');
+                localStorage.removeItem('last_room_ts');
+                show_closed_overlay({
+                    title: t_or('overlays.members.banned_title_alert', 'Accès refusé'),
+                    message: reason || 'Vous avez été banni de cette salle par le professeur.',
+                    allowRetry: false
+                });
+            }
+        });
+        p2p_client.connect();
     }
-    return proceed;
 }
 
-async function check_permissions() {
-    // send userid in query
-    const data = await api_call(`/api/rooms/${room_code}?userId=${user_id}`);
+function update_logout_host_message() {
+    if (!is_host_mode) return;
+    const msgEl = document.querySelector('#logoutOverlay p');
+    if (!msgEl) return;
+    const translated = window.localeManager
+        ? window.localeManager.translate('overlays.logout.host_message')
+        : null;
+    msgEl.textContent = (translated && translated !== 'overlays.logout.host_message')
+        ? translated
+        : 'En quittant, vous fermez la salle P2P pour tous les participants.';
+}
 
-    // handle error or redirect
-    if (!data || data.error || Array.isArray(data)) {
-        window.location.href = "/?error=notfound";
-        return false;
+function apply_room_state(state, external_update = false) {
+    if (!state) return;
+
+    if (state.createdAt) {
+        const nextStart = new Date(state.createdAt).getTime();
+        if (!stats_interval || room_start_time !== nextStart) {
+            room_start_time = nextStart;
+            start_stats_timer();
+        }
     }
 
-    // update room stats timer
-    if (data.createdAt) {
-        room_start_time = new Date(data.createdAt).getTime();
-        start_stats_timer();
+    if (typeof state.connectedCount !== 'undefined') {
+        connected_count = state.connectedCount;
     }
-
-    // update users count badge with id
-    if (typeof data.connectedCount !== 'undefined') connected_count = data.connectedCount;
-    // fallback if api doesn't send count directly
-    else connected_count = data.users ? data.users.length : 1;
-
     const settings_users = document.getElementById('user_count');
     if (settings_users) settings_users.textContent = connected_count;
 
-    report_enabled = data.reportEnabled || false;
-    update_report_ui();
-
-    if (data.maxTickets) {
-        max_tickets = data.maxTickets;
-        const radio = document.querySelector(`input[name="SliderCount"][value="${data.maxTickets}"]`);
+    if (state.maxTickets) {
+        max_tickets = state.maxTickets;
+        const radio = document.querySelector(`input[name="SliderCount"][value="${state.maxTickets}"]`);
         if (radio) radio.checked = true;
     }
 
-    ai_enabled = data.aiEnabled || false;
-    if (ui_elements.aiToggle) ui_elements.aiToggle.checked = ai_enabled;
-    update_ai_status(ai_enabled);
+    ai_enabled = Boolean(state.aiEnabled);
+    if (ui_elements.aiToggle && !ai_loading) {
+        ui_elements.aiToggle.checked = ai_enabled;
+    }
+    if (!ai_loading) {
+        const aiReady = window.TicketAI && window.TicketAI.getStatus() === 'ready';
+        update_ai_status(ai_enabled && aiReady ? 'ready' : 'idle');
+    }
 
-    // csv logic
-    csv_mode = data.hasCsv || false;
-    force_name_mode = data.forceName || false;
+    csv_mode = Boolean(state.hasCsv);
+    force_name_mode = Boolean(state.forceName);
+    if (state.csvFileName) {
+        current_csv_name = state.csvFileName;
+        localStorage.setItem('my_csv_name', current_csv_name);
+    }
 
-    // update ui toggle
     const fnToggle = ui_elements.forceNameToggle;
+    const csvWrapper = document.getElementById('csvWrapper');
     if (fnToggle) {
         if (csv_mode) {
-            // if csv active, force name is mandatory and locked
             fnToggle.checked = true;
             fnToggle.disabled = true;
             fnToggle.parentElement.style.opacity = '0.5';
-            fnToggle.parentElement.title = "Géré par le fichier CSV";
+            fnToggle.parentElement.title = t_or('js_dynamic.csv_managed', 'Géré par le fichier CSV');
+            if (csvWrapper) csvWrapper.classList.add('open');
         } else {
-            // standard mode
             fnToggle.checked = force_name_mode;
             fnToggle.disabled = false;
             fnToggle.parentElement.style.opacity = '1';
             fnToggle.parentElement.title = "";
+            if (csvWrapper) csvWrapper.classList.toggle('open', force_name_mode);
         }
     }
 
-    // server status
-    const new_admin_status = data.isAdmin === true;
-
-    if (is_admin !== new_admin_status || !document.body.dataset.initDone) {
-        set_admin_mode(new_admin_status);
-        document.body.dataset.initDone = "true";
-    }
-
-    if (!is_admin && (csv_mode || force_name_mode)) {
-        if (!student_name) {
-            const overlay = document.getElementById('loginOverlay');
-            if (overlay && overlay.style.display !== 'flex') {
-                start_login_flow();
-            }
-            return false;
+    if (is_admin) {
+        setup_csv_settings();
+        if (state.members) {
+            members_data = state.members;
+        }
+        const membersOv = ui_elements.membersOverlay || document.getElementById('membersOverlay');
+        if (membersOv && membersOv.style.display === 'flex') {
+            render_members_modal();
         }
     }
 
-    return true;
-}
+    tickets_list = Array.isArray(state.tickets) ? state.tickets : [];
+    announcements_list = Array.isArray(state.announcements) ? state.announcements : [];
+    deposits_list = Array.isArray(state.deposits) ? state.deposits : [];
 
-function update_ai_status(enabled) {
-    const el = ui_elements.aiStatus;
-    if (!el) return;
-    if (enabled) {
-        el.textContent = "IA active et opérationnelle";
-        el.style.color = "#4CAF50";
-    } else {
-        el.textContent = "IA désactivée ou indisponible (filtre local actif)";
-        el.style.color = "#ff9800";
+    if (!is_admin && !(csv_mode || force_name_mode)) {
+        toggle_overlay('loginOverlay', false);
+        toggle_overlay('issueNameOverlay', false);
+    } else if (!is_admin && (csv_mode || force_name_mode) && !student_name) {
+        const overlay = document.getElementById('loginOverlay');
+        const issueOverlay = document.getElementById('issueNameOverlay');
+        if (overlay && overlay.style.display !== 'flex' && (!issueOverlay || issueOverlay.style.display !== 'flex')) {
+            start_login_flow();
+        }
+        return;
+    }
+
+    update_storage_ui();
+    render_announcements();
+    render_tickets_from_state(external_update);
+    update_undownloaded_ui();
+
+    if (current_modal_deposit_id) {
+        const updated_dep = deposits_list.find(d => d.id === current_modal_deposit_id);
+        if (updated_dep) {
+            open_download_modal(updated_dep);
+        } else {
+            const modal = document.getElementById('download-modal');
+            if (modal) modal.classList.add('hidden');
+            current_modal_deposit_id = null;
+        }
     }
 }
 
 function set_admin_mode(status) {
     if (is_admin === status && document.body.dataset.initDone === "true") return;
 
-    // update state
     is_admin = status;
+    document.body.dataset.initDone = "true";
+
     const { createbutton, name, infos, formOverlay, fileUploadContainer, adminSettingsSection, adminTypeSelector } = ui_elements;
 
-    // hide or show admin sections
     if (adminTypeSelector) adminTypeSelector.style.display = is_admin ? 'flex' : 'none';
     if (adminSettingsSection) adminSettingsSection.style.display = is_admin ? 'block' : 'none';
     if (fileUploadContainer) fileUploadContainer.style.display = is_admin ? 'flex' : 'none';
 
-    setup_csv_settings();
+    const membersBtn = ui_elements.openMembersBtn || document.getElementById('openMembersBtn');
+    if (membersBtn) {
+        membersBtn.classList.toggle('members-badge-admin', is_admin);
+        membersBtn.title = is_admin ? 'Voir et gérer les élèves' : '';
+    }
 
-    // ui elements update
+    setup_csv_settings();
+    apply_role_form_labels();
+
+    if (is_admin) {
+        pending_files = [];
+        render_pending_files();
+    }
+}
+
+function apply_role_form_labels() {
+    const { createbutton, name, infos, formOverlay, fileUploadContainer, liveDownloadSection } = ui_elements;
+    if (!formOverlay || !createbutton) return;
+
     const title = formOverlay.querySelector('h1');
     const btn_text = createbutton.querySelector('.text');
 
     if (is_admin) {
-        const currentType = document.querySelector('input[name="AdminType"]:checked')?.value;
-
-        if (btn_text) btn_text.textContent = "Nouveau message";
-        if (name) { name.placeholder = "Message"; name.value = ""; }
-        if (infos) infos.style.display = 'none';
-        if (title) title.textContent = currentType === 'depot' ? "Nouveau dépot" : "Nouveau message";
-
-        pending_files = [];
-        render_pending_files();
-
-        if (sessionStorage.getItem('pending_cloud_connection') === 'true') {
-            // remove flag
-            sessionStorage.removeItem('pending_cloud_connection');
-            
-            // open overlay
-            toggle_overlay('formOverlay', true);
-
-            // force switch to deposit mode
-            const radio = document.querySelector('input[name="AdminType"][value="depot"]');
-            if (radio) {
-                radio.checked = true;
-                // trigger change event to update UI title and hide file upload
-                radio.dispatchEvent(new Event('change'));
-            }
-
-            // delay update to ensure ui is ready
-            setTimeout(() => update_cloud_ui(), 500);
-        }
-
-    } else {
-        if (btn_text) btn_text.textContent = "Nouveau ticket";
+        const currentType = document.querySelector('input[name="AdminType"]:checked')?.value || 'message';
+        if (btn_text) btn_text.textContent = t_or('js_dynamic.new_message', 'Nouveau message');
         if (name) {
-            name.placeholder = "Nom";
-            name.value = "";
+            name.placeholder = currentType === 'depot'
+                ? t_or('js_dynamic.deposit_name_placeholder', 'Nom du dépôt')
+                : t_or('overlays.create_ticket.message_placeholder', 'Message');
+        }
+        if (infos) infos.style.display = 'none';
+        if (title) {
+            title.textContent = currentType === 'depot'
+                ? t_or('js_dynamic.new_deposit', 'Nouveau dépôt')
+                : t_or('js_dynamic.new_message', 'Nouveau message');
+        }
+        if (fileUploadContainer) {
+            fileUploadContainer.style.display = currentType === 'depot' ? 'none' : 'flex';
+        }
+        if (liveDownloadSection) {
+            liveDownloadSection.style.display = currentType === 'depot' ? 'block' : 'none';
+        }
+    } else {
+        if (btn_text) btn_text.textContent = t_or('room.new_ticket', 'Nouveau ticket');
+        if (name) {
+            name.placeholder = t_or('overlays.create_ticket.name_placeholder', 'Nom');
         }
         if (infos) infos.style.display = 'block';
-        if (title) title.textContent = "Nouveau ticket";
-    }
-
-    if (is_admin || (csv_mode && student_name) || !csv_mode) {
-        sync_announcements();
-        render_tickets();
+        if (title) title.textContent = t_or('overlays.create_ticket.title', 'Nouveau ticket');
+        if (fileUploadContainer) fileUploadContainer.style.display = 'none';
+        if (liveDownloadSection) liveDownloadSection.style.display = 'none';
     }
 }
 
 function setup_admin_type_listener() {
     document.querySelectorAll('input[name="AdminType"]').forEach(radio => {
-        radio.addEventListener('change', (e) => {
-            const title = ui_elements.formOverlay.querySelector('h1');
-            const type = e.target.value;
-
-            if (type === 'depot') {
-                title.textContent = "Nouveau dépôt";
-                if (fileUploadContainer) {
-                    fileUploadContainer.style.display = 'none';
-                }
-            } else {
-                title.textContent = "Nouveau message";
-                fileUploadContainer.style.display = 'flex';
-            }
-            update_cloud_ui();
+        radio.addEventListener('change', () => {
+            apply_role_form_labels();
         });
     });
 }
 
-// login flow
-
 function start_login_flow() {
     toggle_overlay('loginOverlay', true);
+    setTimeout(() => ui_elements.loginName?.focus(), 50);
 }
 
 async function handle_login_submit() {
     const input = ui_elements.loginName;
-    const val = input.value.trim();
+    const val = input ? input.value.trim() : '';
     if (!val) return;
 
     if (force_name_mode && !csv_mode) {
-        if (val.length < 2) return alert("Nom trop court.");
-        complete_login(val);
+        if (val.length < 2) return notif("Nom trop court.", "error");
+        await complete_login(val);
         return;
     }
 
     try {
-        const res = await api_call(`/api/rooms/${room_code}/check-name`, 'POST', { nameQuery: val });
+        const res = await p2p_client.checkName(val);
 
-        if (res.status === 'none') {
+        if (!res || res.status === 'none') {
             notif("Nom introuvable dans la liste.", "error");
         } else if (res.status === 'found') {
-            complete_login(res.name);
+            await complete_login(res.name);
         } else if (res.status === 'multiple') {
             toggle_overlay('loginOverlay', false);
             show_name_choices(res.options);
         }
     } catch (e) {
-        alert("Erreur vérification: " + e.message);
+        notif("Erreur vérification: " + e.message, "error");
     }
 }
 
 function show_name_choices(options) {
     const container = ui_elements.nameChoicesContainer;
+    if (!container) return;
     container.innerHTML = '';
 
     options.forEach(name_opt => {
-        const btn = create_tag('a', 'button-text', `<span class="text">${name_opt}</span>`, {
+        const btn = create_tag('a', 'button-text', `<span class="text">${escape_html(name_opt)}</span>`, {
             justifyContent: 'center', padding: '0', minHeight: '45px', margin: '0'
         });
 
-        btn.onclick = (e) => {
+        btn.onclick = async (e) => {
             e.preventDefault();
-            complete_login(name_opt);
+            await complete_login(name_opt);
             toggle_overlay('issueNameOverlay', false);
         };
         container.appendChild(btn);
@@ -1369,24 +1650,21 @@ function show_name_choices(options) {
     toggle_overlay('issueNameOverlay', true);
 }
 
-function complete_login(validated_name) {
+async function complete_login(validated_name) {
     student_name = validated_name;
     sessionStorage.setItem('student_name_cache', student_name);
     toggle_overlay('loginOverlay', false);
 
-    // resume init
-    sync_announcements();
-    render_tickets();
-    setup_websocket();
+    if (p2p_client) {
+        p2p_client.setName(validated_name).catch((e) => console.warn('setName failed:', e));
+    }
+
+    update_storage_ui();
+    render_announcements();
+    render_tickets_from_state(false);
 }
 
-
-// tickets
-
-async function render_tickets(external_update = false) {
-    const data = await api_call(`/api/tickets/${room_code}`);
-    tickets_list = Array.isArray(data) ? data : [];
-
+function render_tickets_from_state(external_update = false) {
     const current_ids = new Set(tickets_list.map(t => t.id));
     let new_id = null;
 
@@ -1415,7 +1693,10 @@ function update_ticket_container(container_id, list, new_id, is_active) {
     container.querySelector('.empty-message')?.remove();
 
     if (list.length === 0) {
-        const msg = create_tag('div', 'empty-message', is_active ? "<Aucun ticket en cours>" : "<Aucun ticket terminé>");
+        const emptyText = is_active
+            ? t_or('room.empty_active', '<Aucun ticket actif>')
+            : t_or('room.empty_history', '<Aucun ticket fermé>');
+        const msg = create_tag('div', 'empty-message', escape_html(emptyText));
         container.appendChild(msg);
         return;
     }
@@ -1434,14 +1715,14 @@ function update_ticket_container(container_id, list, new_id, is_active) {
 
         const time_str = t.dateCreation ? new Date(t.dateCreation).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
         const can_delete = is_admin || (is_active && t.userId === user_id);
-        const delete_btn = can_delete ? `<a class="delete" data-id="${t.id}"><img src="assets/icon/png/delete.png" style="width:22px; height:22px;"></a>` : "";
+        const delete_btn = can_delete ? `<a class="delete" data-id="${escape_html(t.id)}"><img src="assets/icon/png/delete.png" style="width:22px; height:22px;"></a>` : "";
 
         if (is_active) {
-            let info = `<p id="name">${t.nom}</p>`;
-            if (t.description?.trim()) info += `<p id="desc">${t.description}</p>`;
-            div.innerHTML = `<div class="checkbox" data-id="${t.id}"></div><div class="info">${info}</div><div class="time"><p id="created">${time_str}</p><p id="remaining">${format_time_elapsed(t.dateCreation)}</p></div>${delete_btn}`;
+            let info = `<p id="name">${escape_html(t.nom)}</p>`;
+            if (t.description?.trim()) info += `<p id="desc">${escape_html(t.description)}</p>`;
+            div.innerHTML = `<div class="checkbox" data-id="${escape_html(t.id)}"></div><div class="info">${info}</div><div class="time"><p id="created">${escape_html(time_str)}</p><p id="remaining">${escape_html(format_time_elapsed(t.dateCreation))}</p></div>${delete_btn}`;
         } else {
-            div.innerHTML = `<p class="name">${t.nom}</p><div class="time"><p class="created">${time_str}</p><p class="etat">${t.etat}</p></div>${delete_btn}`;
+            div.innerHTML = `<p class="name">${escape_html(t.nom)}</p><div class="time"><p class="created">${escape_html(time_str)}</p><p class="etat">${escape_html(t.etat)}</p></div>${delete_btn}`;
         }
 
         const btn = div.querySelector('.delete');
@@ -1453,60 +1734,61 @@ function update_ticket_container(container_id, list, new_id, is_active) {
 async function handle_ticket_delete(e, id) {
     e.stopPropagation();
     const el = e.target.closest('.during, .history');
-    if (!el) return;
+    if (!el || el.dataset.deleting === '1') return;
+    el.dataset.deleting = '1';
     el.classList.add('bounce-reverse');
     el.addEventListener('animationend', async () => {
-        await fetch(`${api_url}/api/tickets/${id}?userId=${user_id}&admin=${is_admin}&roomCode=${room_code}`, { method: "DELETE" });
-        el.remove();
-        render_tickets();
+        try {
+            if (is_admin && p2p_host) {
+                await p2p_host.deleteTicket(id);
+            } else if (p2p_client) {
+                await p2p_client.deleteTicket(id);
+            }
+        } catch (err) {
+            delete el.dataset.deleting;
+            el.classList.remove('bounce-reverse');
+            console.error('Delete ticket error:', err);
+            notif(err.message || 'Erreur suppression ticket', 'error');
+        }
     }, { once: true });
-}
-
-
-// announcements & files
-
-async function sync_announcements() {
-    const data = await api_call(`/api/announcements/${room_code}`);
-    if (Array.isArray(data)) {
-        announcements_list = data;
-        update_storage_ui();
-        render_announcements();
-    }
 }
 
 function update_storage_ui() {
     let total_bytes = 0;
     let total_files = 0;
 
-    // calc files size
     announcements_list.forEach(a => {
         if (a.files) {
             total_files += a.files.length;
-            a.files.forEach(f => total_bytes += f.size);
+            a.files.forEach(f => total_bytes += (f.size || 0));
         }
     });
 
-    // add deposits size
     deposits_list.forEach(d => {
         if (d.files) {
             total_files += d.files.length;
-            d.files.forEach(f => total_bytes += f.size);
+            d.files.forEach(f => total_bytes += (f.size || 0));
         }
     });
 
     const { storageText, storageProgressBar, announcementContainer, fileCountText } = ui_elements;
     const fmt_bytes = format_bytes(total_bytes);
 
-    // main widget update
     if (storageText) storageText.textContent = fmt_bytes + ' / ' + format_bytes(max_storage_bytes);
-    if (fileCountText) fileCountText.textContent = `${total_files} fichier${total_files > 1 ? 's' : ''} partagé${total_files > 1 ? 's' : ''}`;
+    if (fileCountText) {
+        const unit = t_or(
+            total_files > 1 ? 'js_dynamic.files_shared' : 'js_dynamic.file_shared',
+            `fichier${total_files > 1 ? 's' : ''} partagé${total_files > 1 ? 's' : ''}`
+        );
+        fileCountText.textContent = `${total_files} ${unit}`;
+    }
 
-    let pct = (total_bytes / max_storage_bytes) * 100;
+    const pct = Math.min(100, Math.max(0, (total_bytes / max_storage_bytes) * 100));
 
-    if (pct < 5 && total_bytes > 0) pct = 5;
-    if (pct > 100) pct = 100;
-
-    if (storageProgressBar) storageProgressBar.style.width = `${pct}%`;
+    if (storageProgressBar) {
+        storageProgressBar.style.width = `${pct.toFixed(2)}%`;
+        storageProgressBar.style.borderRightWidth = pct > 0 ? '2px' : '0px';
+    }
 
     if (announcementContainer) {
         if (announcements_list.length === 0 && deposits_list.length === 0) {
@@ -1516,7 +1798,6 @@ function update_storage_ui() {
         }
     }
 
-    // settings badge update with id
     const settings_storage = document.getElementById('storage_count');
     if (settings_storage) settings_storage.textContent = fmt_bytes;
 }
@@ -1527,7 +1808,6 @@ function render_announcements() {
     container.innerHTML = '';
     container.classList.remove('hidden');
 
-    // merge lists and sort by date
     const all_items = [
         ...announcements_list.map(a => ({ ...a, item_type: 'annonce' })),
         ...deposits_list.map(d => ({ ...d, item_type: 'depot' }))
@@ -1551,67 +1831,70 @@ function render_announcements() {
         const msg_div = create_tag('div', 'announcement-item', '', style);
         if (is_depot) msg_div.classList.add('depot-item');
 
-        // check for user file in deposit
         let user_file = null;
         if (is_depot && !is_admin && item.files) {
             user_file = item.files.find(f => f.userId === user_id);
         }
 
-        let content_text = is_depot ? `${item.name}` : item.content;
+        const raw_text = is_depot ? `${item.name}` : item.content;
+        let content_html = escape_html(raw_text);
 
-        // append filename if user uploaded
         if (user_file) {
-            content_text += `<div style="font-size:0.85em; opacity:0.8; margin-top:4px; font-weight:normal;">Fichier envoyé : ${user_file.originalName}</div>`;
+            const sentLabel = t_or('js_dynamic.file_sent_by', 'Fichier envoyé : ');
+            content_html += `<div style="font-size:0.85em; opacity:0.8; margin-top:4px; font-weight:normal;">${escape_html(sentLabel)}${escape_html(user_file.originalName)}</div>`;
         }
 
-        if (content_text?.trim()) {
+        if (raw_text?.trim() || user_file) {
             let btn_html = '';
 
-            // admin logic for buttons
             if (is_admin) {
+                const delTitle = escape_html(t_or('common.delete', 'Supprimer'));
                 if (is_depot) {
-                    // count files
                     const file_count = item.files ? item.files.length : 0;
-                    const count_txt = `<span style="font-size:0.8em; margin-right:10px; white-space: nowrap; opacity:0.6;">${file_count} fichier${file_count > 1 ? 's' : ''} partagé${file_count > 1 ? 's' : ''}</span>`;
-
-                    // download button
-                    const dl_btn = `<button class="announcement-download" title="Voir les fichiers" style="margin-right:5px;"><img src="./assets/icon/png/download.png" alt="DL"></button>`;
-
-                    // delete button
-                    const del_btn = `<button class="announcement-delete" title="Supprimer"><img src="./assets/icon/png/delete.png" alt="X"></button>`;
-
+                    const sharedUnit = t_or(
+                        file_count > 1 ? 'js_dynamic.files_shared' : 'js_dynamic.file_shared',
+                        `fichier${file_count > 1 ? 's' : ''} partagé${file_count > 1 ? 's' : ''}`
+                    );
+                    const count_txt = `<span style="font-size:0.8em; margin-right:10px; white-space: nowrap; opacity:0.6;">${file_count} ${escape_html(sharedUnit)}</span>`;
+                    const dlTitle = escape_html(t_or('common.download', 'Télécharger'));
+                    const dl_btn = `<button class="announcement-download" title="${dlTitle}" style="margin-right:5px;"><img src="./assets/icon/png/download.png" alt="DL"></button>`;
+                    const del_btn = `<button class="announcement-delete" title="${delTitle}"><img src="./assets/icon/png/delete.png" alt="X"></button>`;
                     btn_html = count_txt + dl_btn + del_btn;
                 } else {
-                    // standard announcement delete
-                    btn_html = `<button class="announcement-delete" title="Supprimer"><img src="./assets/icon/png/delete.png" alt="X"></button>`;
+                    btn_html = `<button class="announcement-delete" title="${delTitle}"><img src="./assets/icon/png/delete.png" alt="X"></button>`;
                 }
             } else if (is_depot) {
                 if (user_file) {
-                    // show delete button
-                    btn_html = `<button class="announcement-delete-file" title="Supprimer mon fichier"><img src="./assets/icon/png/delete.png" alt="X"></button>`;
+                    const delTitle = escape_html(t_or('common.delete', 'Supprimer'));
+                    btn_html = `<button class="announcement-delete-file" title="${delTitle}"><img src="./assets/icon/png/delete.png" alt="X"></button>`;
                 } else {
-                    // show add button
-                    btn_html = `<button class="announcement-action-btn" title="Ajouter"><img src="./assets/icon/png/add.png" alt="+"></button>`;
+                    const addTitle = escape_html(t_or('common.add', 'Ajouter'));
+                    btn_html = `<button class="announcement-action-btn" title="${addTitle}"><img src="./assets/icon/png/add.png" alt="+"></button>`;
                 }
             }
 
             const text_row = create_tag('div', '', `
-                <div class="announcement-content" style="width:100%;"><span class="announcement-text">${content_text}</span></div>
+                <div class="announcement-content" style="width:100%;"><span class="announcement-text">${content_html}</span></div>
                 <div class="announcement-actions" style="display:flex; align-items:center;">${btn_html}</div>
             `, { display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' });
 
-            // attach events
             if (is_admin) {
                 const delete_btn = text_row.querySelector('.announcement-delete');
-                const path = is_depot ? `/api/deposits/${item.id}` : `/api/announcements/${item.id}`;
-
                 delete_btn.addEventListener('click', (e) => {
                     if (is_depot && item.files && item.files.length > 0) {
                         e.preventDefault();
-                        const confirm_msg = `Attention !\nCe dépôt contient ${item.files.length} fichier(s).\n\nVoulez-vous vraiment le supprimer définitivement ?`;
+                        const translatedConfirm = window.localeManager?.translate('js_dynamic.delete_deposit_confirm', { count: item.files.length });
+                        const confirm_msg = (translatedConfirm && translatedConfirm !== 'js_dynamic.delete_deposit_confirm')
+                            ? translatedConfirm
+                            : `Attention !\nCe dépôt contient ${item.files.length} fichier(s).\n\nVoulez-vous vraiment le supprimer définitivement ?`;
                         if (!confirm(confirm_msg)) return;
+                        delete_item(e, () => p2p_host.deleteDeposit(item.id), wrapper, true);
+                        return;
                     }
-                    delete_item(e, path, wrapper);
+                    const action = is_depot
+                        ? () => p2p_host.deleteDeposit(item.id)
+                        : () => p2p_host.deleteAnnouncement(item.id);
+                    delete_item(e, action, wrapper);
                 });
 
                 if (is_depot) {
@@ -1623,19 +1906,15 @@ function render_announcements() {
                         });
                     }
                 }
-
             } else if (is_depot) {
                 if (user_file) {
-                    // delete user file handler
-                    const del_btn = text_row.querySelector('.announcement-delete-file')
+                    const del_btn = text_row.querySelector('.announcement-delete-file');
                     if (del_btn) {
                         del_btn.addEventListener('click', (e) => {
-                            // delete via file api
-                            delete_item(e, `/api/files/${user_file.id}`, null); // null wrapper to force refresh via ws or sync
+                            delete_item(e, () => p2p_client.deleteDepositFile(user_file.id), null);
                         });
                     }
                 } else {
-                    // upload handler
                     const add_btn = text_row.querySelector('.announcement-action-btn');
                     if (add_btn) add_btn.addEventListener('click', () => open_deposit_overlay(item));
                 }
@@ -1643,7 +1922,6 @@ function render_announcements() {
             msg_div.appendChild(text_row);
         }
 
-        // files logic (for standard announcements)
         if (!is_depot && item.files?.length > 0) {
             const file_container = create_tag('div', '', '', { display: 'flex', flexDirection: 'column', gap: '4px', width: '100%' });
             item.files.forEach(file => render_file_item(file, item.id, file_container));
@@ -1657,49 +1935,8 @@ function render_announcements() {
 
 function normalize_name_segment(str) {
     if (!str) return '';
-    // strict normalization: lowercase, no accents, alphanumeric/underscores only
     const norm = str.normalize('NFD').replace(/\p{Diacritic}/gu, '');
     return norm.toLowerCase().replace(/[^a-z0-9\s-]/g, '').trim().replace(/[\s-]+/g, '_');
-}
-
-async function sync_deposits() {
-    try {
-        const data = await api_call(`/api/rooms/${room_code}/deposits`);
-        deposits_list = Array.isArray(data) ? data : [];
-        update_storage_ui();
-        render_announcements(); // redraw unified list
-
-        // refresh admin modal if open
-        if (current_modal_deposit_id) {
-            const updated_dep = deposits_list.find(d => d.id === current_modal_deposit_id);
-            if (updated_dep) {
-                open_download_modal(updated_dep);
-            }
-        }
-    } catch (e) {
-        console.error("sync deposits error", e);
-    }
-}
-
-function render_deposits_list(container) {
-    container.innerHTML = '';
-    deposits_list.forEach(dep => {
-        const row = create_tag('div', 'deposit-item', '', { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 20px', borderRadius: '50px', marginBottom: '8px', border: '2px solid black', background: '#fff' });
-        const left = create_tag('div', '', `<strong>${dep.name}</strong><div style="font-size:0.85em; opacity:0.8">Dépôt ouvert</div>`);
-        const actions = create_tag('div', '', '', { display: 'flex', gap: '8px', alignItems: 'center' });
-
-        if (is_admin) {
-            const del = create_tag('button', 'announcement-delete', `<img src="./assets/icon/png/delete.png" style="width:18px;height:18px">`);
-            del.onclick = async (e) => { e.preventDefault(); if (!confirm('Supprimer le dépôt ?')) return; await delete_deposit(dep.id); };
-            actions.appendChild(del);
-        } else {
-            const add = create_tag('button', 'announcement-action-btn', `<img src="./assets/icon/png/add.png" style="width:18px;height:18px">`);
-            add.onclick = (e) => { e.preventDefault(); open_deposit_overlay(dep); };
-            actions.appendChild(add);
-        }
-
-        row.appendChild(left); row.appendChild(actions); container.appendChild(row);
-    });
 }
 
 function open_deposit_overlay(dep) {
@@ -1708,12 +1945,10 @@ function open_deposit_overlay(dep) {
     const overlay = document.getElementById('depositOverlay');
     const nameInput = document.getElementById('depositCustomName');
 
-    // display file upload ui
     Array.from(document.getElementsByClassName('file-upload-container')).forEach(el => {
-        el.style.display = 'block'
-    })
+        el.style.display = 'block';
+    });
 
-    // clear previous file ui
     render_deposit_ui();
 
     if (!overlay) return;
@@ -1730,28 +1965,24 @@ function render_deposit_ui() {
         const file = deposit_pending_file;
         const size = (file.size / (1024 * 1024)).toFixed(2);
 
-        // add progress bar structure like messages
         const item = create_tag('div', 'admin-file-item', `
             <div class="file-progress-bar" id="prog-bar-depot"></div>
             <div class="admin-file-info">
-                <span class="admin-file-name">${file.name}</span>
+                <span class="admin-file-name">${escape_html(file.name)}</span>
                 <span class="admin-file-size">${size} Mo</span>
                 <span class="file-progress-pct" id="prog-txt-depot"></span>
             </div>
             <button class="admin-file-delete">×</button>
         `);
 
-        // delete handler
         item.querySelector('.admin-file-delete').onclick = (e) => {
             e.preventDefault();
             e.stopPropagation();
-            
-            // stop animation if running
             stop_dots();
-            
             deposit_pending_file = null;
-            render_deposit_ui(); 
-            document.getElementById('depositFileInput').value = '';
+            render_deposit_ui();
+            const input = document.getElementById('depositFileInput');
+            if (input) input.value = '';
         };
 
         list.appendChild(item);
@@ -1764,45 +1995,52 @@ function render_deposit_ui() {
     }
 }
 
-async function create_deposit(name, color, provider = null) {
-    if (!name || !name.trim()) return alert('Nom requis');
+async function create_deposit(name, color) {
+    if (!name || !name.trim()) return notif('Nom du dépôt requis.', 'error');
+
+    const liveDownload = Boolean(ui_elements.liveDownloadToggle?.checked);
+    let folderHandle = pending_live_folder_handle;
+
+    if (liveDownload && supports_dir_picker && !folderHandle) {
+        try {
+            folderHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+            pending_live_folder_handle = folderHandle;
+            update_live_download_form_ui();
+        } catch (err) {
+            return notif('Veuillez choisir un dossier ou désactiver « Télécharger en direct ».', 'info');
+        }
+    }
+
     try {
-        await api_call('/api/deposits', 'POST', {
-            roomCode: room_code,
-            userId: user_id,
+        const dep = await p2p_host.createDeposit({
             name: name.trim(),
-            color: color,
-            cloudProvider: provider
+            color,
+            liveDownload,
+            liveFolderName: folderHandle ? folderHandle.name : ''
         });
-        notif("Dépôt créé avec succès !", "success");
+        if (dep && folderHandle) {
+            live_folder_handles.set(dep.id, folderHandle);
+        }
+        reset_live_download_form_ui();
+        notif(liveDownload ? "Dépôt créé avec téléchargement en direct !" : "Dépôt créé avec succès !", "success");
         toggle_overlay('formOverlay', false);
+        if (ui_elements.name) ui_elements.name.value = '';
     } catch (e) {
-        alert('Erreur création dépôt: ' + (e.message || e));
+        notif('Erreur création dépôt: ' + (e.message || e), 'error');
     }
 }
 
-async function delete_deposit(id) {
-    try {
-        await api_call(`/api/deposits/${id}?userId=${user_id}`, 'DELETE');
-        // refresh happens via websocket update
-    } catch (e) { alert('Erreur suppression'); }
-}
-
-// deposit upload handling
 function setup_deposit_drag_drop() {
     const drop = document.getElementById('depositDropArea');
     const input = document.getElementById('depositFileInput');
     if (!drop || !input) return;
 
-    // click to upload
     drop.onclick = (e) => {
-        // prevent click if clicking delete button
         if (e.target.classList.contains('admin-file-delete')) return;
-        if (deposit_pending_file) return alert('Un seul fichier autorisé. Supprimez-le pour en changer.');
+        if (deposit_pending_file) return notif('Un seul fichier autorisé. Supprimez-le pour en changer.', 'info');
         input.click();
     };
 
-    // input change
     input.onchange = () => {
         if (input.files && input.files[0]) {
             deposit_pending_file = input.files[0];
@@ -1810,7 +2048,6 @@ function setup_deposit_drag_drop() {
         }
     };
 
-    // drag events
     ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(ev => {
         drop.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); }, false);
     });
@@ -1824,7 +2061,7 @@ function setup_deposit_drag_drop() {
         if (!f) return;
 
         if (deposit_pending_file) {
-            alert('Un seul fichier autorisé. Supprimez l\'actuel pour remplacer.');
+            notif('Un seul fichier autorisé. Supprimez l\'actuel pour remplacer.', 'info');
             return;
         }
 
@@ -1836,120 +2073,91 @@ function setup_deposit_drag_drop() {
 async function upload_deposit() {
     if (!current_deposit_target) return notif('Dépôt introuvable', "error");
     if (!deposit_pending_file) return notif('Aucun fichier sélectionné', "error");
+    if (!p2p_client) return notif('Non connecté à l\'hôte.', "error");
 
-    if (deposit_pending_file.size > 50 * 1024 * 1024) {
+    if (deposit_pending_file.size > window.TicketP2P.MAX_FILE_SIZE) {
         return notif('Fichier trop volumineux (max 50 Mo).', "error");
     }
 
     const customNameEl = document.getElementById('depositCustomName');
     const customName = customNameEl?.value.trim() || '';
 
-    // local filter check
-    if (!ai_enabled) {
-        if (banned_terms.some(term => new RegExp(`\\b${term.toLowerCase()}\\b`, 'i').test(customName))) return notif('Nom bloqué par le filtre local.');
+    if (window.TicketP2P.containsBannedTerm(customName, banned_terms)) {
+        return notif('Mot interdit détecté (filtre local).', 'error');
     }
 
     const sendBtn = document.getElementById('depositSend');
     if (sendBtn) sendBtn.classList.add('button-disabled');
 
-    // filename logic
     let outNameBase = '';
     if (customName) {
-        outNameBase = normalize_name_segment(customName);
+        outNameBase = normalize_name_segment(customName) || 'fichier';
     } else {
-        const segmentA = normalize_name_segment(current_deposit_target.name || 'depot');
+        const segmentA = normalize_name_segment(current_deposit_target.name || 'depot') || 'depot';
         const parts = deposit_pending_file.name.split('.');
         const originalBase = parts.length > 1 ? parts.slice(0, -1).join('.') : parts[0];
-        outNameBase = `${segmentA}.${normalize_name_segment(originalBase)}`;
+        const segmentB = normalize_name_segment(originalBase) || 'fichier';
+        outNameBase = `${segmentA}.${segmentB}`;
     }
 
     try {
+        const txt = document.getElementById('prog-txt-depot');
+        if (txt) txt.textContent = 'Crypto...';
+
         const enc_blob = await encrypt_file(deposit_pending_file);
         const parts = deposit_pending_file.name.split('.');
         const ext = parts.length > 1 ? parts.pop().replace(/[^a-zA-Z0-9]/g, '') : '';
         const filename = ext ? `${outNameBase}.${ext}` : outNameBase;
 
-        const form = new FormData();
-        form.append('file', enc_blob, filename);
-        form.append('userId', user_id);
-        form.append('roomCode', room_code);
-        form.append('customName', customName || '');
-
-        // use xhr for progress tracking instead of fetch
-        await new Promise((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            xhr.open('POST', `${api_url}/api/deposits/${current_deposit_target.id}/upload`, true);
-            xhr.withCredentials = true;
-
-            xhr.upload.onprogress = (e) => {
-                if (!e.lengthComputable) return;
-                const pct = Math.round((e.loaded / e.total) * 100);
-                
+        await p2p_client.uploadDepositFile(
+            {
+                depositId: current_deposit_target.id,
+                encryptedBlob: enc_blob,
+                originalName: filename,
+                customName,
+                originalSize: deposit_pending_file.size
+            },
+            (pct) => {
                 const bar = document.getElementById('prog-bar-depot');
-                const txt = document.getElementById('prog-txt-depot');
-
+                const progTxt = document.getElementById('prog-txt-depot');
                 if (bar) bar.style.width = `${pct}%`;
-                if (txt) {
-                    if (pct === 100) {
-                        // reuse start_dots logic with 'depot' suffix
-                        start_dots('depot');
-                    } else {
-                        txt.textContent = `${pct}%`;
-                    }
+                if (progTxt) {
+                    if (pct === 100) start_dots('depot');
+                    else progTxt.textContent = `${pct}%`;
                 }
-            };
+            }
+        );
 
-            xhr.onload = () => {
-                const response = JSON.parse(xhr.responseText || '{}');
-                if (xhr.status >= 200 && xhr.status < 300) {
-                    resolve();
-                } else {
-                    reject(new Error(response.error || 'Erreur serveur'));
-                }
-            };
-
-            xhr.onerror = () => reject(new Error("Network error"));
-            xhr.onabort = () => reject(new Error("Aborted"));
-            
-            xhr.send(form);
-        });
-
-        // success
         deposit_pending_file = null;
         if (customNameEl) customNameEl.value = '';
         render_deposit_ui();
         toggle_overlay('depositOverlay', false);
-        await sync_deposits();
-        notif("Fichier envoyé avec succès !");
-
+        notif("Fichier envoyé avec succès !", "success");
     } catch (e) {
         console.error(e);
-        if (e.message && e.message.includes('already')) alert('Vous avez déjà déposé un fichier pour ce rendu.');
-        else if (e.message && e.message.includes("blocked")) {
-            last_blocked_info = {
-                input: `Nom fichier custom: ${customName || deposit_pending_file.name}`,
-                reason: e.message
-            };
+        if (e.message && (e.message.includes('already') || e.message.includes('already_deposited'))) {
+            notif('Vous avez déjà déposé un fichier pour ce rendu.', 'error');
+        } else if (e.message && e.message.includes('bloqué')) {
             close_all_overlays();
             toggle_overlay('reportTicketOverlay', true);
+        } else {
+            notif('Erreur upload: ' + (e.message || "Erreur inconnue"), 'error');
         }
-        else alert('Erreur upload: ' + (e.message || "Erreur inconnue"));
     } finally {
         stop_dots();
         if (sendBtn) sendBtn.classList.remove('button-disabled');
     }
 }
 
-
 function render_file_item(file, announcement_id, container) {
-    const f_name = file.originalName || file.name;
-    const ext = f_name.split('.').pop().toUpperCase();
-    const size = (file.size / 1024 / 1024).toFixed(1);
+    const f_name = file.originalName || file.name || 'fichier';
+    const ext = f_name.includes('.') ? f_name.split('.').pop().toUpperCase() : 'FILE';
+    const size = ((file.size || 0) / 1024 / 1024).toFixed(1);
 
     const row = create_tag('div', '', '', { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 0', borderRadius: '4px', fontSize: '0.85em' });
     const left = create_tag('div', '', `
-        <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600;" title="${f_name}">${f_name}</span>
-        <span style="opacity:0.7; font-size:0.9em;">(${ext} • ${size} Mo)</span>
+        <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600;" title="${escape_html(f_name)}">${escape_html(f_name)}</span>
+        <span style="opacity:0.7; font-size:0.9em;">(${escape_html(ext)} • ${size} Mo)</span>
     `, { display: 'flex', alignItems: 'center', gap: '6px', overflow: 'hidden' });
 
     const actions = create_tag('div', '', '', { display: 'flex', alignItems: 'center', gap: '8px' });
@@ -1960,47 +2168,43 @@ function render_file_item(file, announcement_id, container) {
     if (is_admin) {
         const del_btn = create_tag('button', 'announcement-action-btn', `<img src="./assets/icon/png/delete.png" style="width:18px; height:18px;">`);
         del_btn.style.borderColor = '#000000';
-        del_btn.onclick = (e) => delete_item(e, `/api/announcements/${announcement_id}/files/${file.id}`, row);
+        del_btn.onclick = (e) => delete_item(e, () => p2p_host.deleteAnnouncementFile(announcement_id, file.id), row);
         actions.appendChild(del_btn);
     }
 
     row.appendChild(left); row.appendChild(actions); container.appendChild(row);
 }
 
-async function delete_item(e, endpoint, dom_element) {
+async function delete_item(e, action_fn, dom_element, skip_confirm = false) {
     e.preventDefault();
-    if (!confirm("Supprimer ?")) return;
-    if (dom_element) dom_element.style.opacity = '0.5'; // check if exists
+    if (!skip_confirm && !confirm(t_or('js_dynamic.delete_confirm', 'Supprimer ?'))) return;
+    if (dom_element) dom_element.style.opacity = '0.5';
     try {
-        const success = await api_call(`${endpoint}?userId=${user_id}`, "DELETE");
-        if (success) {
-            if (dom_element) dom_element.remove();
-            await sync_announcements();
-            await sync_deposits(); // ensure deposits refresh
-        }
-        else throw new Error("Delete failed");
+        await action_fn();
+        if (dom_element) dom_element.remove();
     } catch (err) {
-        console.error(err); alert("Erreur suppression.");
+        console.error(err);
+        notif("Erreur suppression.", "error");
         if (dom_element) dom_element.style.opacity = '1';
     }
 }
 
 async function handle_file_download(file_id, file_name) {
     try {
-        const blob_enc = await api_download(file_id);
+        const blob_enc = await get_encrypted_file_blob(file_id);
         const blob_clear = await decrypt_blob(blob_enc);
         const url = URL.createObjectURL(blob_clear);
         const a = document.createElement('a');
         a.href = url; a.download = file_name;
         document.body.appendChild(a); a.click(); document.body.removeChild(a);
         URL.revokeObjectURL(url);
+        return true;
     } catch (e) {
-        console.error("Download error", e); alert("Erreur lors du téléchargement.");
+        console.error("Download error", e);
+        notif("Erreur lors du téléchargement.", "error");
+        return false;
     }
 }
-
-
-// uploads & forms
 
 function render_pending_files() {
     const list_div = ui_elements.adminFilesList;
@@ -2010,13 +2214,15 @@ function render_pending_files() {
         const file_size = (file.size / (1024 * 1024)).toFixed(1);
         const item = create_tag('div', 'admin-file-item', `
             <div class="file-progress-bar" id="prog-bar-${index}"></div>
-            <div class="admin-file-info"><span class="admin-file-name">${file.name}</span><span class="admin-file-size">${file_size} Mo</span><span class="file-progress-pct" id="prog-txt-${index}"></span></div>
+            <div class="admin-file-info"><span class="admin-file-name">${escape_html(file.name)}</span><span class="admin-file-size">${file_size} Mo</span><span class="file-progress-pct" id="prog-txt-${index}"></span></div>
             <button class="admin-file-delete" data-idx="${index}" title="Retirer">×</button>
         `);
         item.querySelector('.admin-file-delete').addEventListener('click', (e) => {
             e.preventDefault();
-            if (is_sending) return alert("Upload en cours...");
-            pending_files.splice(index, 1); render_pending_files();
+            e.stopPropagation();
+            if (is_sending) return notif("Upload en cours...", "info");
+            pending_files.splice(index, 1);
+            render_pending_files();
         });
         list_div.appendChild(item);
     });
@@ -2027,14 +2233,11 @@ async function handle_form_submit() {
     const name_input = ui_elements.name;
     const infos_input = ui_elements.infos;
     const create_btn = ui_elements.create;
-    const name = name_input.value.trim();
-    const description = infos_input.value.trim();
+    const name = name_input ? name_input.value.trim() : '';
+    const description = infos_input ? infos_input.value.trim() : '';
 
-    if (!ai_enabled) {
-        const full_text = (name + " " + description).toLowerCase();
-        if (banned_terms.some(term => new RegExp(`\\b${term.toLowerCase()}\\b`, 'i').test(full_text))) {
-            return alert("Mot interdit détecté (filtre local).");
-        }
+    if (window.TicketP2P.containsBannedTerm(`${name} ${description}`, banned_terms)) {
+        return notif("Mot interdit détecté (filtre local).", "error");
     }
 
     const color = get_color_from_element(document.querySelector('.color.selected'));
@@ -2042,32 +2245,14 @@ async function handle_form_submit() {
     if (is_admin) {
         const adminType = document.querySelector('input[name="AdminType"]:checked')?.value || 'message';
 
-        // handle deposit creation
         if (adminType === 'depot') {
             if (!name) return notif('Nom du dépôt requis.', "error");
 
-            let provider = null;
-
-            try {
-                const status = await api_call(`/api/cloud/status?roomCode=${room_code}`);
-                if (status.connected) {
-                    provider = status.provider;
-                } else {
-                    return notif("Aucun stockage connecté. Veuillez sélectionner un service Cloud ou Local.", "error");
-                }
-            } catch (e) {
-                console.error(e);
-                return notif("Erreur lors de la vérification du stockage.", "error");
-            }
-
-            // disable button
             is_sending = true;
             if (create_btn) create_btn.classList.add('button-disabled');
-
             try {
-                await create_deposit(name, color, provider);
+                await create_deposit(name, color);
             } finally {
-                // re-enable button
                 is_sending = false;
                 if (create_btn) create_btn.classList.remove('button-disabled');
             }
@@ -2079,32 +2264,31 @@ async function handle_form_submit() {
         return;
     }
 
-    //use student name if csv mode
     const final_name = (csv_mode || force_name_mode) ? student_name : name;
 
     const active_tickets = tickets_list.filter(t => t.etat === "en cours" && t.userId === user_id);
-    if (active_tickets.length >= max_tickets) return notif("Limite atteinte.", "error");
-    if (!final_name && !csv_mode && !force_name_mode) return notif("Nom requis.", "error");
+    if (active_tickets.length >= max_tickets) return notif(t_or('notifications.limit_reached', 'Limite atteinte.'), 'error');
+    if (!final_name) return notif(t_or('notifications.name_required', 'Nom requis.'), 'error');
+
     is_sending = true;
     if (create_btn) create_btn.classList.add('button-disabled');
 
     try {
-        await api_call('/api/tickets', "POST", {
-            nom: final_name, description, couleur: color, etat: "en cours", userId: user_id, roomCode: room_code
+        await p2p_client.createTicket({
+            nom: final_name,
+            description,
+            couleur: color
         });
-        if (!csv_mode && !force_name_mode) name_input.value = "";
-        infos_input.value = "";
+        if (!csv_mode && !force_name_mode && name_input) name_input.value = "";
+        if (infos_input) infos_input.value = "";
         close_all_overlays();
         notif("Ticket créé avec succès !", "success");
     } catch (e) {
-        if (e.message && e.message.includes("blocked")) {
-            last_blocked_info = {
-                input: `Nom: ${final_name} | Desc: ${description}`,
-                reason: e.message
-            };
+        if (e.message && e.message.includes("bloqué")) {
             toggle_overlay('reportTicketOverlay', true);
+        } else {
+            notif(e.message || "Erreur de création", "error");
         }
-        else alert(e.message || "Erreur de création");
     } finally {
         is_sending = false;
         if (create_btn) create_btn.classList.remove('button-disabled');
@@ -2117,144 +2301,49 @@ async function process_admin_upload(content, color) {
     if (create_btn) create_btn.classList.add('button-disabled');
 
     try {
-        const form_data = new FormData();
-        form_data.append('roomCode', room_code);
-        form_data.append('userId', user_id);
-        form_data.append('content', content);
-        form_data.append('color', color.includes('gradient') ? rgb_to_hex(color) || color : color);
-
-        const encrypted_list = [];
-        if (pending_files.length > 0) {
-            pending_files.forEach((_, i) => {
-                const txt = document.getElementById(`prog-txt-${i}`);
-                if (txt) txt.textContent = "Crypto...";
-            });
-            for (const file of pending_files) {
-                const enc_blob = await encrypt_file(file);
-                encrypted_list.push(enc_blob);
-                form_data.append('files', enc_blob, file.name);
+        const encryptedFiles = [];
+        for (let i = 0; i < pending_files.length; i++) {
+            const file = pending_files[i];
+            if (file.size > window.TicketP2P.MAX_FILE_SIZE) {
+                throw new Error(`Le fichier ${file.name} dépasse 50 Mo.`);
             }
+            const txt = document.getElementById(`prog-txt-${i}`);
+            const bar = document.getElementById(`prog-bar-${i}`);
+            if (txt) txt.textContent = "Crypto...";
+
+            const enc_blob = await encrypt_file(file);
+            encryptedFiles.push({
+                originalName: file.name,
+                size: file.size,
+                encryptedBlob: enc_blob
+            });
+
+            if (bar) bar.style.width = '100%';
+            if (txt) txt.textContent = 'terminé';
         }
 
-        await new Promise((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            current_xhr = xhr;
-            xhr.open('POST', `${api_url}/api/announcements`, true);
-            xhr.withCredentials = true;
-            stop_dots();
-
-            xhr.upload.onprogress = (e) => {
-                if (!e.lengthComputable) return;
-                let remaining = e.loaded;
-
-                encrypted_list.forEach((blob, idx) => {
-                    const bar = document.getElementById(`prog-bar-${idx}`);
-                    const txt = document.getElementById(`prog-txt-${idx}`);
-                    const size = blob.size;
-                    let pct = 0;
-
-                    if (remaining >= size) { pct = 100; remaining -= size; }
-                    else if (remaining > 0) { pct = Math.round((remaining / size) * 100); remaining = 0; }
-
-                    if (bar) bar.style.width = `${pct}%`;
-                    if (txt) {
-                        if (pct === 100) {
-                            if (idx === encrypted_list.length - 1) start_dots(idx);
-                            else { txt.textContent = 'terminé'; txt.style.fontSize = ''; }
-                        } else txt.textContent = `${pct}%`;
-                    }
-                });
-            };
-
-            xhr.onload = () => {
-                if (xhr.status >= 200 && xhr.status < 300) resolve();
-                else {
-                    try { reject(new Error(JSON.parse(xhr.responseText).error || "Upload failed")); }
-                    catch { reject(new Error("Upload failed")); }
-                }
-            };
-            xhr.onerror = () => reject(new Error("Network error"));
-            xhr.onabort = () => reject(new Error("Aborted"));
-            xhr.send(form_data);
+        const formatted_color = color.includes('gradient') ? (rgb_to_hex(color) || color) : color;
+        await p2p_host.createAnnouncement({
+            content,
+            color: formatted_color,
+            encryptedFiles
         });
 
-        await new Promise(r => setTimeout(r, 1200));
-        stop_dots(); close_all_overlays(); ui_elements.name.value = "";
-        pending_files = []; render_pending_files(); await sync_announcements();
+        stop_dots();
+        close_all_overlays();
+        if (ui_elements.name) ui_elements.name.value = "";
+        pending_files = [];
+        render_pending_files();
         notif("Message publié avec succès !", "success");
     } catch (e) {
-        if (e.message !== "Aborted") { console.error(e); alert("Erreur: " + e.message); render_pending_files(); }
-        if (e.message && e.message.includes("blocked")) {
-            last_blocked_info = {
-                input: `Contenu annonce: ${content}`,
-                reason: e.message
-            };
-            close_all_overlays();
-            toggle_overlay('reportTicketOverlay', true);
-        }
+        console.error(e);
+        notif("Erreur: " + e.message, "error");
+        render_pending_files();
     } finally {
-        is_sending = false; current_xhr = null;
+        is_sending = false;
         if (create_btn) create_btn.classList.remove('button-disabled');
     }
 }
-
-
-// websocket
-
-function setup_websocket() {
-    if (global_ws) {
-        global_ws.close();
-        global_ws = null;
-    }
-
-    const ws_params = new URLSearchParams();
-    ws_params.set('room', room_code);
-
-    ws_params.set('userId', user_id);
-
-    // send name
-    if (student_name) ws_params.set('name', student_name);
-
-    const ws = new WebSocket(`${ws_url}?${ws_params.toString()}`);
-    global_ws = ws;
-
-    ws.onopen = () => {
-        console.log('WS connected', room_code);
-        ws_retry_count = 0;
-        if (erroroverlay) { close_all_overlays(); erroroverlay = null; }
-    };
-
-
-    ws.onmessage = (event) => {
-        if (event.data === 'ping') return ws.send('pong');
-        try {
-            const msg = JSON.parse(event.data);
-            // triggered on ticket or general room changes
-            if (msg.type === 'update' || msg.type === 'updateDeposit') {
-                render_tickets(true);
-                check_permissions();
-                sync_deposits(); // refresh lists and modal
-            }
-
-            // triggered on announcement or deposit changes
-            if (msg.type === 'updateAnnonce') {
-                sync_announcements();
-                sync_deposits(); // refresh deposits
-            }
-        } catch (e) { console.error('ws parse error', e); }
-    };
-
-    ws.onclose = () => {
-        ws_retry_count++;
-        if (ws_retry_count >= max_ws_retries && !erroroverlay) { show_connection_error(); erroroverlay = true; }
-        setTimeout(() => setup_websocket(), retry_delay);
-    };
-}
-
-
-// settings admin
-
-var current_csv_name = localStorage.getItem('my_csv_name') || "Fichier CSV";
 
 function setup_csv_settings() {
     const btn = ui_elements.csvButton;
@@ -2265,75 +2354,59 @@ function setup_csv_settings() {
     btn.parentNode.replaceChild(new_btn, btn);
     ui_elements.csvButton = new_btn;
     const text_span = new_btn.querySelector('.text');
+    if (!text_span) return;
 
-    // render
     if (csv_mode) {
+        const displayName = current_csv_name || t_or('overlays.settings.csv_file', 'Fichier CSV');
         text_span.style.cssText = "display:flex; justify-content:space-between; align-items:center; width:100%; font-size: 14px;";
-        text_span.innerHTML = `<img class="icon" src="assets/icon/png/delete.png" style="width:24px;"><span> ${current_csv_name}</span>`;
+        text_span.innerHTML = `<img class="icon" src="assets/icon/png/delete.png" style="width:24px;"><span> ${escape_html(displayName)}</span>`;
     } else {
         new_btn.style.backgroundColor = '';
         text_span.style.cssText = "display:flex; justify-content:space-between; align-items:center; width:100%; font-size: 14px;";
-        text_span.innerHTML = '<img class="icon" src="assets/icon/png/add.png" style="width:24px;"><span> Ajouter</span>';
+        text_span.innerHTML = `<img class="icon" src="assets/icon/png/add.png" style="width:24px;"><span> ${escape_html(t_or('common.add', 'Ajouter'))}</span>`;
     }
 
-    // delete
     new_btn.onclick = async (e) => {
         e.preventDefault();
+        if (!is_admin || !p2p_host) return;
         if (csv_mode) {
-            if (!confirm("Supprimer ?")) return;
+            if (!confirm(t_or('js_dynamic.delete_confirm', 'Supprimer ?'))) return;
             try {
-                await api_call(`/api/rooms/${room_code}/csv`, 'DELETE');
+                await p2p_host.clearCsv();
                 localStorage.removeItem('my_csv_name');
-                current_csv_name = "Fichier CSV";
-
+                current_csv_name = '';
                 csv_mode = false;
-
-                // unlock force name toggle
-                const fnToggle = ui_elements.forceNameToggle;
-                if (fnToggle) {
-                    fnToggle.disabled = false;
-                    fnToggle.parentElement.style.opacity = '1';
-                    fnToggle.checked = false;
-                    api_call(`/api/rooms/${room_code}`, "PUT", { forceName: false });
-                }
-
+                force_name_mode = false;
                 setup_csv_settings();
-            } catch (e) { alert(e); }
-        } else input.click();
+            } catch (err) {
+                notif(err.message || 'Erreur suppression CSV', 'error');
+            }
+        } else {
+            input.click();
+        }
     };
 
-    // upload
     input.onchange = async () => {
-        if (!input.files[0]) return;
+        if (!input.files[0] || !is_admin || !p2p_host) return;
+        const file = input.files[0];
         text_span.textContent = "...";
 
-        const form = new FormData();
-        form.append('file', input.files[0]);
-
         try {
-            if ((await fetch(`${api_url}/api/rooms/${room_code}/csv`, { method: 'POST', body: form })).ok) {
-                current_csv_name = input.files[0].name;
-                localStorage.setItem('my_csv_name', current_csv_name);
-
-                csv_mode = true;
-
-                // lock force name toggle
-                const fnToggle = ui_elements.forceNameToggle;
-                if (fnToggle) {
-                    fnToggle.checked = true;
-                    fnToggle.disabled = true;
-                    fnToggle.parentElement.style.opacity = '0.5';
-                }
-
-                setup_csv_settings();
-            } else throw new Error();
-        } catch (e) { info('Erreur upload', "error"); setup_csv_settings(); }
+            const csvText = await file.text();
+            await p2p_host.setCsv(csvText, file.name);
+            current_csv_name = file.name;
+            localStorage.setItem('my_csv_name', current_csv_name);
+            csv_mode = true;
+            force_name_mode = true;
+            setup_csv_settings();
+            notif("Liste CSV chargée.", "success");
+        } catch (err) {
+            notif(err.message || 'Erreur lecture CSV', "error");
+            setup_csv_settings();
+        }
         input.value = '';
     };
 }
-
-
-// events
 
 function setup_event_listeners() {
     const els = ui_elements;
@@ -2341,36 +2414,45 @@ function setup_event_listeners() {
     if (els.createbutton) els.createbutton.onclick = (e) => {
         e.preventDefault();
 
-        // lock name input if logged in
         if (!is_admin && (csv_mode || force_name_mode) && student_name) {
-            els.name.value = student_name;
-            els.name.disabled = true;
-            els.name.style.opacity = '0.6';
-        } else if (!is_admin) {
-            els.name.disabled = false;
+            if (els.name) {
+                els.name.value = student_name;
+                els.name.disabled = true;
+                els.name.style.opacity = '0.6';
+            }
+        } else if (els.name) {
             els.name.disabled = false;
             els.name.style.opacity = '1';
-            if (fileUploadContainer) {
-                fileUploadContainer.style.display = 'none';
-            }
         }
-        if (is_admin) update_cloud_ui();
 
+        apply_role_form_labels();
         toggle_overlay("formOverlay", true);
     };
 
     if (els.create) els.create.onclick = (e) => { e.preventDefault(); handle_form_submit(); };
     if (els.loginEnter) els.loginEnter.onclick = (e) => { e.preventDefault(); handle_login_submit(); };
+    if (els.loginName) els.loginName.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            handle_login_submit();
+        }
+    });
 
-    // settings
+    document.querySelectorAll('#loginOverlay .logout-exit-btn, #issueNameOverlay .logout-exit-btn, #loginOverlay #Logout, #issueNameOverlay #Logout').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            allow_unload = true;
+            if (p2p_client) p2p_client.disconnect();
+            localStorage.removeItem('last_room');
+            localStorage.removeItem('last_room_ts');
+            sessionStorage.removeItem('student_name_cache');
+            window.location.href = get_index_url();
+        });
+    });
+
     document.getElementById("setting")?.addEventListener('click', (e) => {
         e.preventDefault();
         toggle_overlay("settingsOverlay", true);
-
-        if (typeof is_admin !== 'undefined' && is_admin) {
-            update_cloud_ui();
-        }
-
         const radio = document.querySelector(`input[name="SliderCount"][value="${max_tickets}"]`);
         if (radio) radio.checked = true;
     });
@@ -2387,39 +2469,56 @@ function setup_event_listeners() {
         st_container.onmouseleave = () => st_container.classList.remove('open');
     }
 
-    // copy buttons
     if (els.copyLink) els.copyLink.onclick = (e) => {
         e.preventDefault();
-        navigator.clipboard.writeText(window.location.href)
-            .then(() => show_copy_feedback(document.getElementById('copyText'), document.getElementById('copyText').textContent));
+        navigator.clipboard.writeText(get_share_url())
+            .then(() => {
+                const labelEl = els.copyLink.querySelector('.text');
+                if (labelEl) show_copy_feedback(labelEl, labelEl.textContent);
+            })
+            .catch(() => {});
     };
     if (els.codebutton) els.codebutton.onclick = (e) => {
         e.preventDefault();
         navigator.clipboard.writeText(room_code)
-            .then(() => show_copy_feedback(els.codebutton.querySelector('.text'), els.codebutton.querySelector('.text').textContent, "Copié"));
+            .then(() => {
+                const labelEl = els.codebutton.querySelector('.text');
+                if (labelEl) show_copy_feedback(labelEl, labelEl.textContent, t_or('common.copied', 'Copié'));
+            })
+            .catch(() => {});
     };
 
-    // ticket completion
     document.getElementById("right")?.addEventListener("click", async (e) => {
         const checkbox = e.target.closest(".checkbox");
-        if (!checkbox || !is_admin) return;
+        if (!checkbox || !is_admin || !p2p_host) return;
         const id = checkbox.dataset.id;
         const el = document.getElementById(id);
+        if (!el || el.dataset.completing === '1') return;
+        el.dataset.completing = '1';
         el.classList.add("moving");
         el.addEventListener("animationend", async () => {
-            await api_call(`/api/tickets/${id}`, "PUT", { etat: "terminé", roomCode: room_code });
-            render_tickets();
+            try {
+                await p2p_host.completeTicket(id);
+            } catch (err) {
+                delete el.dataset.completing;
+                el.classList.remove("moving");
+            }
         }, { once: true });
     });
 
-    // close overlays
     document.querySelectorAll('.menu-overlay').forEach(overlay => {
         overlay.addEventListener('click', (e) => {
             if (e.target !== overlay) return;
-            // protect form/login close
-            if (overlay.id === 'loginOverlay' && !is_admin && (csv_mode || force_name_mode) && !student_name) return; if (overlay.id === 'formOverlay' && (is_sending || pending_files.length > 0)) {
-                if (is_sending) { if (confirm("Annuler l'envoi ?")) current_xhr?.abort(); else return; }
-                else { if (confirm("Fermer et perdre les fichiers ?")) { pending_files = []; render_pending_files(); } else return; }
+            if (overlay.id === 'loginOverlay' && !is_admin && (csv_mode || force_name_mode) && !student_name) return;
+            if (overlay.id === 'formOverlay') {
+                if (is_sending) return;
+                if (pending_files.length > 0) {
+                    if (confirm("Fermer et perdre les fichiers ?")) {
+                        pending_files = [];
+                        render_pending_files();
+                    } else return;
+                }
+                reset_live_download_form_ui();
             }
             close_all_overlays();
         });
@@ -2427,138 +2526,220 @@ function setup_event_listeners() {
 
     setup_download_modal_listeners();
 
-    // logout
-    document.getElementById("logout")?.addEventListener('click', (e) => { e.preventDefault(); toggle_overlay("logoutOverlay", true); });
-    document.getElementById("cancelLogout")?.addEventListener('click', (e) => { e.preventDefault(); close_all_overlays(); });
-    document.getElementById("confirmLogout")?.addEventListener('click', (e) => {
+    document.getElementById("logout")?.addEventListener('click', (e) => {
         e.preventDefault();
+        update_logout_host_message();
+        update_undownloaded_ui();
+        toggle_overlay("logoutOverlay", true);
+    });
+    document.getElementById("cancelLogout")?.addEventListener('click', (e) => { e.preventDefault(); close_all_overlays(); });
+    document.getElementById("confirmLogout")?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        allow_unload = true;
+        if (is_admin && p2p_host) {
+            if (window.TicketAI) window.TicketAI.terminate();
+            await p2p_host.closeRoom();
+        } else if (p2p_client) {
+            p2p_client.disconnect();
+        }
         localStorage.removeItem('last_room');
+        localStorage.removeItem('last_room_ts');
         sessionStorage.removeItem('student_name_cache');
-        window.location.href = '/';
+        window.location.href = get_index_url();
     });
 
-    // slider & ai
     document.querySelectorAll('input[name="SliderCount"]').forEach(radio => {
         radio.addEventListener('change', async (e) => {
-            max_tickets = parseInt(e.target.value);
-            if (is_admin) await api_call(`/api/rooms/${room_code}`, "PUT", { maxTickets: max_tickets });
+            max_tickets = parseInt(e.target.value, 10);
+            if (is_admin && p2p_host) {
+                await p2p_host.updateSettings({ maxTickets: max_tickets });
+            }
         });
     });
 
-    setup_admin_type_listener()
+    setup_admin_type_listener();
 
-    // deposit overlay handlers
-    document.getElementById('depositCancel')?.addEventListener('click', (e) => { e.preventDefault(); toggle_overlay('depositOverlay', false); deposit_pending_file = null; });
-    document.getElementById('depositSend')?.addEventListener('click', (e) => { e.preventDefault(); upload_deposit(); });
+    document.getElementById('depositCancel')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        toggle_overlay('depositOverlay', false);
+        deposit_pending_file = null;
+    });
+    document.getElementById('depositSend')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        upload_deposit();
+    });
     setup_deposit_drag_drop();
 
     if (els.aiToggle) els.aiToggle.addEventListener('change', async (e) => {
-        if (!is_admin) { e.preventDefault(); e.target.checked = ai_enabled; return notif("Vous n'avez pas la permission.", "error"); }
-        const new_state = e.target.checked;
-        try {
-            await api_call(`/api/rooms/${room_code}`, "PUT", { aiEnabled: new_state });
-            ai_enabled = new_state; update_ai_status(ai_enabled);
-        } catch (err) { e.target.checked = !new_state; alert("Erreur IA"); }
+        if (!is_admin || !p2p_host) {
+            e.preventDefault();
+            e.target.checked = ai_enabled;
+            return notif("Vous n'avez pas la permission.", "error");
+        }
+        if (e.target.checked) {
+            await enable_host_ai();
+        } else {
+            if (window.TicketAI) window.TicketAI.terminate();
+            p2p_host.setAiModerator(null);
+            ai_enabled = false;
+            await p2p_host.updateSettings({ aiEnabled: false });
+            update_ai_status('idle');
+        }
     });
 
     if (els.forceNameToggle) els.forceNameToggle.addEventListener('change', async (e) => {
-        if (!is_admin) {
+        if (!is_admin || !p2p_host) {
             e.preventDefault();
             e.target.checked = force_name_mode;
-            return alert("Vous n'avez pas la permission.");
+            return notif("Vous n'avez pas la permission.", "error");
         }
         const new_state = e.target.checked;
         try {
-            await api_call(`/api/rooms/${room_code}`, "PUT", { forceName: new_state });
+            await p2p_host.updateSettings({ forceName: new_state });
             force_name_mode = new_state;
         } catch (err) {
             e.target.checked = !new_state;
-            alert("Erreur serveur");
+            notif("Erreur mise à jour paramètre.", "error");
         }
-    });
-
-    // open report from settings
-    document.getElementById('openGlobalReport')?.addEventListener('click', (e) => {
-        e.preventDefault();
-        open_report_overlay('manual_report');
-    });
-
-    // open report from ai block (replace specific listener if needed)
-    document.getElementById('openAiReport')?.addEventListener('click', (e) => {
-        e.preventDefault();
-        open_report_overlay('ai_blocked', 'L\'IA a bloqué mon contenu de manière injustifiée.');
-    });
-
-    // report form actions
-    document.getElementById('cancelBugReport')?.addEventListener('click', (e) => {
-        e.preventDefault();
-        toggle_overlay('bugReportOverlay', false);
     });
 
     document.getElementById('cancelCreate')?.addEventListener('click', (e) => {
         e.preventDefault();
-        close_all_overlays();
-
-        if (pending_files.length > 0 && confirm("Annuler et perdre les fichiers ?")) {
-            pending_files = [];
-            render_pending_files();
-        } else if (pending_files.length === 0) {
-
+        if (pending_files.length > 0) {
+            if (confirm("Annuler et perdre les fichiers ?")) {
+                pending_files = [];
+                render_pending_files();
+            } else {
+                return;
+            }
         }
+        reset_live_download_form_ui();
+        close_all_overlays();
     });
-
 
     document.getElementById('closeBlocked')?.addEventListener('click', (e) => {
         e.preventDefault();
         close_all_overlays();
     });
 
+    document.getElementById('retryConect')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        toggle_overlay('noFoundOverlay', false);
+        if (is_host_mode) {
+            allow_unload = true;
+            window.location.reload();
+        } else if (p2p_client) {
+            p2p_client.retryConnect();
+        }
+    });
+
     document.getElementById('leaveClosed')?.addEventListener('click', (e) => {
         e.preventDefault();
+        allow_unload = true;
+        if (p2p_client) p2p_client.disconnect();
         localStorage.removeItem('last_room');
-        window.location.href = '/';
+        localStorage.removeItem('last_room_ts');
+        sessionStorage.removeItem('student_name_cache');
+        window.location.href = get_index_url();
     });
 
-    document.getElementById('sendBugReport')?.addEventListener('click', (e) => {
+    if (els.openMembersBtn) els.openMembersBtn.addEventListener('click', (e) => {
+        if (!is_admin || !p2p_host) return;
         e.preventDefault();
-        submit_bug_report();
+        if (els.membersSearchInput) els.membersSearchInput.value = '';
+        toggle_overlay('settingsOverlay', false);
+        render_members_modal();
+        toggle_overlay('membersOverlay', true);
+        setTimeout(() => els.membersSearchInput?.focus(), 50);
     });
 
-    // cloud providers click handlers
-    document.getElementById('googleDriveButton')?.addEventListener('click', (e) => {
+    if (els.closeMembersOverlay) els.closeMembersOverlay.addEventListener('click', (e) => {
         e.preventDefault();
-        handle_cloud_handshake('google');
+        toggle_overlay('membersOverlay', false);
+        toggle_overlay('settingsOverlay', true);
     });
 
-    document.getElementById('onedriveButton')?.addEventListener('click', (e) => {
-        e.preventDefault();
-        handle_cloud_handshake('onedrive');
-    });
-
-    document.getElementById('nextcloudButton')?.addEventListener('click', (e) => {
-        e.preventDefault();
-        handle_cloud_handshake('nextcloud');
-    });
-
-    // language overlay
-    if (els.langToggle) els.langToggle.onclick = (e) => {
-        e.preventDefault();
-        toggle_overlay('languageOverlay', true);
-    };
-    if (els.closeLangOverlay) els.closeLangOverlay.onclick = (e) => {
-        e.preventDefault();
-        toggle_overlay('languageOverlay', false);
-    };
-
-    window.addEventListener('message', (event) => {
-        if (event.data && event.data.type === 'CLOUD_AUTH_RESULT') {
-            if (event.data.status === 'success') {
-                update_cloud_ui();
-            } else {
-                notif("Erreur lors de la connexion au service Cloud.", "error");
-                ['google', 'nextcloud', 'onedrive'].forEach(p => set_cloud_card_state(p, "error"));
-            }
+    if (els.membersOverlay) els.membersOverlay.addEventListener('click', (e) => {
+        if (e.target === els.membersOverlay) {
+            toggle_overlay('membersOverlay', false);
+            toggle_overlay('settingsOverlay', true);
         }
+    });
+
+    if (els.membersSearchInput) els.membersSearchInput.addEventListener('input', () => {
+        render_members_modal();
+    });
+
+    if (els.liveDownloadToggle) {
+        els.liveDownloadToggle.addEventListener('change', () => {
+            update_live_download_form_ui();
+        });
+    }
+
+    if (els.pickDepositFolderBtn) {
+        els.pickDepositFolderBtn.addEventListener('click', async (e) => {
+            e.preventDefault();
+            if (!supports_dir_picker) return;
+            try {
+                pending_live_folder_handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+                update_live_download_form_ui();
+            } catch (err) {
+                if (err && err.name !== 'AbortError') {
+                    notif('Impossible d\'ouvrir le sélecteur de dossier.', 'error');
+                }
+            }
+        });
+    }
+
+    if (els.downloadAllPendingBtn) {
+        els.downloadAllPendingBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            download_all_pending_deposits_zip(els.downloadAllPendingBtn);
+        });
+    }
+
+    if (els.logoutDownloadAllBtn) {
+        els.logoutDownloadAllBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            download_all_pending_deposits_zip(els.logoutDownloadAllBtn);
+        });
+    }
+
+    if (els.unsavedDownloadAllBtn) {
+        els.unsavedDownloadAllBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            download_all_pending_deposits_zip(els.unsavedDownloadAllBtn);
+        });
+    }
+
+    if (els.closeUnsavedOverlay) {
+        els.closeUnsavedOverlay.addEventListener('click', (e) => {
+            e.preventDefault();
+            toggle_overlay('unsavedFilesOverlay', false);
+        });
+    }
+
+    window.addEventListener('beforeunload', (e) => {
+        if (allow_unload) return;
+        const activeHost = is_host_mode && p2p_host && !p2p_host.isClosing;
+        const activeClient = p2p_client && p2p_client.hasEverConnected && !p2p_client.isClosedByHost && !p2p_client.isIntentionalClose;
+        if (activeHost && p2p_host.getUndownloadedSummary().undownloadedCount > 0) {
+            render_unsaved_warning_modal();
+            toggle_overlay('unsavedFilesOverlay', true);
+        }
+        if (activeHost || activeClient) {
+            e.preventDefault();
+            e.returnValue = '';
+        }
+    });
+
+    window.addEventListener('i18nLoaded', () => {
+        apply_role_form_labels();
+        update_logout_host_message();
+        update_storage_ui();
+        render_announcements();
+        render_tickets_from_state(false);
+        if (is_admin) setup_csv_settings();
     });
 
     setup_drag_and_drop();
@@ -2567,7 +2748,7 @@ function setup_event_listeners() {
 function setup_drag_and_drop() {
     const { dropArea, fileInput } = ui_elements;
     if (!dropArea || !fileInput) return;
-    dropArea.onclick = () => { if (pending_files.length >= max_files) return alert("Limite atteinte."); fileInput.click(); };
+    dropArea.onclick = () => { if (pending_files.length >= max_files) return notif("Limite atteinte.", "error"); fileInput.click(); };
     fileInput.onchange = () => { if (fileInput.files.length) { add_files(Array.from(fileInput.files)); fileInput.value = ''; } };
 
     ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(evt => dropArea.addEventListener(evt, (e) => { e.preventDefault(); e.stopPropagation(); }, false));
@@ -2577,13 +2758,10 @@ function setup_drag_and_drop() {
 }
 
 function add_files(files) {
-    if (pending_files.length + files.length > max_files) return alert(`Trop de fichiers (max ${max_files}).`);
+    if (pending_files.length + files.length > max_files) return notif(`Trop de fichiers (max ${max_files}).`, "error");
     pending_files = [...pending_files, ...files];
     render_pending_files();
 }
-
-
-// init
 
 window.addEventListener('DOMContentLoaded', () => {
     init_app();

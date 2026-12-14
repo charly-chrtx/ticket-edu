@@ -218,21 +218,7 @@
 
                 <h1 data-i18n="landing.changelogs.title">Changelogs</h1>
 
-                <div style="margin-bottom: 20px; text-align: left;">
-                    
-                    <div class="changelog-entry" style="margin-bottom: 20px;">
-                        <h2 style="color: var(--text-color);">Pre-release v0.9.4</h2>
-                        <strong style="display: block; margin-bottom: 5px;" data-i18n="landing.changelogs.features">Fonctionnalités</strong>
-                        <ul style="margin: 0 0 10px 0; padding-left: 20px; color: #808080;">
-                            <li>Ajout du support de la langue anglaise.</li>
-                            <li>Ajout du theme couleur automatique.</li>
-                            <li>Ajout de notifications.</li>
-                            <li>Informations dynamiques de groupe.</li>
-                            <li>Sons dynamiques.</li>
-                        </ul>
-                    </div>
-
-                    </div>
+                <div id="changelogEntries" style="margin-bottom: 20px; text-align: left;"></div>
 
                 <div class="overlay-footer" style="padding-bottom: 20px;">
                     <a class="button-text" id="confirmLogs" href="#" style="width: 100%; padding: 0;">
@@ -335,15 +321,11 @@
     </div>
 
     <script>
-        // version config
-        const currentVersion = "Pre-release V0.9.4";
-        const storedVersion = localStorage.getItem('ticket_version_seen');
         const canvas = document.getElementById('bgCanvas');
         const ctx = canvas.getContext('2d');
         let width, height, increment = 0;
         let startTime = null;
 
-        // wave config
         const waves = [
             { y: 0.60, length: 0.007, amplitude: 30, speed: -0.002, offset: 0, delay: 0 },
             { y: 0.70, length: 0.005, amplitude: 25, speed: 0.006, offset: 2, delay: 100 },
@@ -359,7 +341,6 @@
         window.addEventListener('resize', resize);
         resize();
 
-        // easing for intro
         function easeOutCubic(t) {
             return 1 - Math.pow(1 - t, 3);
         }
@@ -392,13 +373,11 @@
                 ctx.beginPath();
                 ctx.lineWidth = 1;
 
-                // intro animation
                 const introDuration = 1500;
                 let progress = (runtime - wave.delay) / introDuration;
                 progress = Math.max(0, Math.min(progress, 1));
                 const easedProgress = easeOutCubic(progress);
                 
-                // mobile specific start pos
                 const startY = height + 50; 
                 const targetY = height * wave.y;
                 const currentBaseY = startY - ((startY - targetY) * easedProgress);
@@ -418,7 +397,6 @@
         }
         requestAnimationFrame(animate);
 
-        // overlays management
         const settingsBtn = document.getElementById('settingsBtn');
         const settingsOverlay = document.getElementById('settingsOverlay');
         const closeSettings = document.getElementById('closeSettings');
@@ -443,7 +421,6 @@
             });
         }
 
-        // changelog logic
         const openChangelogBtn = document.getElementById('openChangelogBtn');
         const changelogOverlay = document.getElementById('changelogOverlay');
         const confirmLogsBtn = document.getElementById('confirmLogs');
@@ -461,42 +438,20 @@
             });
         }
 
-        // init logic
-        window.addEventListener('i18nLoaded', () => {
-            const urlParams = new URLSearchParams(window.location.search);
-
-            document.querySelectorAll('.version-number-display').forEach(el => {
-                el.textContent = currentVersion;
+        if (changelogOverlay) {
+            changelogOverlay.addEventListener('click', (e) => {
+                if (e.target === changelogOverlay) {
+                    changelogOverlay.style.display = 'none';
+                }
             });
-
-            if (urlParams.get('error') === 'notfound') {
-                notif(window.localeManager.translate('notifications.room_not_found'), "error");
-                const newUrl = window.location.protocol + "//" + window.location.host + window.location.pathname;
-                window.history.replaceState({ path: newUrl }, '', newUrl);
-            }
-
-            if (storedVersion !== currentVersion) {
-                setTimeout(() => {
-                    const msg = window.localeManager.translate('landing.new_version_msg');
-                    const messageHTML = `
-                        <span>${msg}
-                            <span style="cursor: pointer; text-decoration: underline wavy #9ecaff; font-weight: bold;" 
-                                    onclick="document.getElementById('changelogOverlay').style.display='flex'">
-                                ${currentVersion}
-                            </span> !
-                        </span>
-                    `;
-                    notif(messageHTML, 'info');
-                    localStorage.setItem('ticket_version_seen', currentVersion);
-                }, 1000);
-            }
-        });
+        }
 
     </script>
 
     <script src="./assets/js/localization.js"></script>
     <script src="./assets/js/index.js"></script>
     <script src="./assets/js/global.js"></script>
+    <script src="./assets/js/updates.js"></script>
 </body>
 </html>
 
