@@ -14,18 +14,22 @@
     const CLIENT_RETRY_DELAY = 3000;
     const HOST_UNAVAILABLE_RETRIES = 5;
     const HOST_RETRY_DELAY = 1500;
-    const CONNECT_TIMEOUT_MS = 12000;
+    const CONNECT_TIMEOUT_MS = 6000;
 
     const ICE_SERVERS = [
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun2.l.google.com:19302' }
+        { urls: 'stun:stun2.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' }
     ];
 
     const PEER_OPTIONS = {
         debug: 1,
         pingInterval: 5000,
-        config: { iceServers: ICE_SERVERS }
+        config: {
+            iceServers: ICE_SERVERS,
+            sdpSemantics: 'unified-plan'
+        }
     };
 
     const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -263,6 +267,10 @@
             if (onProgress) {
                 onProgress(Math.round(((i + 1) / totalChunks) * 100));
             }
+            //pace qos0 broker frames on relay
+            if (conn.isRelay) {
+                await new Promise((r) => setTimeout(r, 5));
+            }
         }
 
         if (!conn.open) {
@@ -391,6 +399,7 @@
             this.aiModerator = null;
             this.anonCounter = 0;
             this.anonLabels = new Map();
+            this.relay = null;
         }
 
         async start() {
@@ -423,6 +432,14 @@
             }
 
             this._initPeer();
+            if (global.TicketRelay && typeof global.TicketRelay.createHostRelay === 'function') {
+                this.relay = global.TicketRelay.createHostRelay(this.roomCode, (virtualConn) => {
+                    this._handleIncomingConnection(virtualConn);
+                });
+                this.relay.start().catch((err) => {
+                    console.warn('Host encrypted relay unavailable:', err);
+                });
+            }
         }
 
         _initPeer() {
@@ -445,6 +462,10 @@
 
                 if (!this._unloadHandler) {
                     this._unloadHandler = () => {
+                        if (this.relay) {
+                            this.relay.close();
+                            this.relay = null;
+                        }
                         if (this.peer && !this.peer.destroyed) {
                             this.peer.destroy();
                         }
@@ -1268,6 +1289,11 @@
 
             await new Promise((r) => setTimeout(r, 150));
 
+            if (this.relay) {
+                this.relay.close();
+                this.relay = null;
+            }
+
             if (this.peer && !this.peer.destroyed) {
                 try {
                     this.peer.destroy();
@@ -1289,6 +1315,10 @@
 
             this.peer = null;
             this.conn = null;
+            this.relay = null;
+            this.usingRelay = false;
+            this._webrtcFailed = false;
+            this._attemptId = 0;
             this.hasEverConnected = false;
             this.isClosedByHost = false;
             this.isIntentionalClose = false;
@@ -1333,7 +1363,7 @@
             });
 
             peer.on('disconnected', () => {
-                if (this.isClosedByHost || this.isIntentionalClose || !this.peer || this.peer.destroyed) {
+                if (this.usingRelay || this.isClosedByHost || this.isIntentionalClose || !this.peer || this.peer.destroyed) {
                     return;
                 }
                 try {
@@ -1343,9 +1373,15 @@
 
             peer.on('error', (err) => {
                 console.error('Client peer error:', err);
+                if (this.usingRelay) return;
                 if (err && err.type === 'peer-unavailable') {
                     this._clearConnectTimer();
                     if (!this.hasEverConnected) {
+                        if (global.TicketRelay && typeof global.TicketRelay.createClientRelay === 'function') {
+                            this._webrtcFailed = true;
+                            this._connectViaRelay(true);
+                            return;
+                        }
                         this.isIntentionalClose = true;
                         if (this.callbacks.onNotFound) {
                             this.callbacks.onNotFound();
@@ -1369,10 +1405,20 @@
             }
         }
 
+        _closeRelay() {
+            if (this.relay) {
+                try {
+                    this.relay.close(true);
+                } catch (_) {}
+                this.relay = null;
+            }
+        }
+
         _connectToHost() {
             if (!this.peer || this.peer.destroyed || this.isClosedByHost || this.isIntentionalClose) return;
 
             this._clearConnectTimer();
+            const attemptId = ++this._attemptId;
             const hostPeerId = PEER_PREFIX + this.roomCode;
             const conn = this.peer.connect(hostPeerId, {
                 reliable: true,
@@ -1386,21 +1432,53 @@
 
             this.conn = conn;
 
+            const fallbackToRelay = () => {
+                if (attemptId !== this._attemptId || this.isClosedByHost || this.isIntentionalClose || this._webrtcFailed) {
+                    return;
+                }
+                this._webrtcFailed = true;
+                this._clearConnectTimer();
+                //advance attempt id before closing dead webrtc
+                this._attemptId++;
+                try {
+                    conn.close();
+                } catch (_) {}
+                if (global.TicketRelay && typeof global.TicketRelay.createClientRelay === 'function') {
+                    this._connectViaRelay();
+                } else {
+                    this._scheduleReconnect();
+                }
+            };
+
+            let iceWatched = false;
+            const watchIce = () => {
+                if (iceWatched || attemptId !== this._attemptId) return;
+                const pc = conn.peerConnection;
+                if (pc && typeof pc.addEventListener === 'function') {
+                    iceWatched = true;
+                    pc.addEventListener('iceconnectionstatechange', () => {
+                        if (pc.iceConnectionState === 'failed' && !conn.open) {
+                            fallbackToRelay();
+                        }
+                    });
+                    if (pc.iceConnectionState === 'failed' && !conn.open) {
+                        fallbackToRelay();
+                    }
+                }
+            };
+            watchIce();
+            setTimeout(watchIce, 150);
+
             this._connectTimer = setTimeout(() => {
                 if (!conn.open && !this.isClosedByHost && !this.isIntentionalClose) {
-                    try {
-                        conn.close();
-                    } catch (_) {}
-                    if (!this.hasEverConnected && this.retryCount >= MAX_CLIENT_RETRIES) {
-                        if (this.callbacks.onConnectionFailed) this.callbacks.onConnectionFailed();
-                    } else {
-                        this._scheduleReconnect();
-                    }
+                    fallbackToRelay();
                 }
             }, CONNECT_TIMEOUT_MS);
 
             conn.on('open', () => {
+                if (attemptId !== this._attemptId) return;
                 this._clearConnectTimer();
+                this.usingRelay = false;
                 this.hasEverConnected = true;
                 this.retryCount = 0;
                 conn.send({
@@ -1411,11 +1489,13 @@
             });
 
             conn.on('data', (msg) => {
+                if (attemptId !== this._attemptId) return;
                 if (this.assembler.handleMessage(msg)) return;
                 this._handleMessage(msg);
             });
 
             conn.on('close', () => {
+                if (attemptId !== this._attemptId) return;
                 this._clearConnectTimer();
                 this._rejectAllPending('Connexion perdue avec l\'hôte');
                 this.assembler.clear();
@@ -1426,7 +1506,80 @@
 
             conn.on('error', (err) => {
                 console.warn('Client connection error:', err);
+                if (attemptId === this._attemptId && !conn.open) {
+                    fallbackToRelay();
+                }
             });
+        }
+
+        async _connectViaRelay(isNotFoundCheck = false) {
+            if (this.isClosedByHost || this.isIntentionalClose) return;
+            if (!global.TicketRelay || typeof global.TicketRelay.createClientRelay !== 'function') {
+                if (isNotFoundCheck && !this.hasEverConnected) {
+                    this.isIntentionalClose = true;
+                    if (this.callbacks.onNotFound) this.callbacks.onNotFound();
+                } else {
+                    this._scheduleReconnect();
+                }
+                return;
+            }
+
+            const attemptId = ++this._attemptId;
+            this._clearConnectTimer();
+            this._closeRelay();
+
+            const relay = global.TicketRelay.createClientRelay(
+                this.roomCode,
+                isNotFoundCheck ? { handshakeTimeoutMs: 4000 } : {}
+            );
+            this.relay = relay;
+            const conn = relay.conn;
+            this.conn = conn;
+
+            conn.on('open', () => {
+                if (attemptId !== this._attemptId) return;
+                this.usingRelay = true;
+                this.hasEverConnected = true;
+                this.retryCount = 0;
+                conn.send({
+                    type: 'hello',
+                    userId: this.userId,
+                    name: this.studentName
+                });
+            });
+
+            conn.on('data', (msg) => {
+                if (attemptId !== this._attemptId) return;
+                if (this.assembler.handleMessage(msg)) return;
+                this._handleMessage(msg);
+            });
+
+            conn.on('close', () => {
+                if (attemptId !== this._attemptId) return;
+                this._rejectAllPending('Connexion perdue avec l\'hôte');
+                this.assembler.clear();
+                if (!this.isClosedByHost && !this.isIntentionalClose) {
+                    this._scheduleReconnect();
+                }
+            });
+
+            conn.on('error', (err) => {
+                console.warn('Relay connection error:', err);
+            });
+
+            try {
+                await relay.connect();
+            } catch (err) {
+                if (attemptId !== this._attemptId || this.isClosedByHost || this.isIntentionalClose) return;
+                console.warn('Relay fallback failed:', err);
+                this._closeRelay();
+                if (isNotFoundCheck && !this.hasEverConnected) {
+                    this.isIntentionalClose = true;
+                    if (this.callbacks.onNotFound) this.callbacks.onNotFound();
+                    return;
+                }
+                this._scheduleReconnect();
+            }
         }
 
         _scheduleReconnect() {
@@ -1447,6 +1600,11 @@
             this._reconnectTimer = setTimeout(() => {
                 this._reconnectTimer = null;
                 if (this.isClosedByHost || this.isIntentionalClose) return;
+
+                if (this.usingRelay || this._webrtcFailed) {
+                    this._connectViaRelay();
+                    return;
+                }
 
                 if (!this.peer || this.peer.destroyed) {
                     this._initPeer();
@@ -1756,6 +1914,9 @@
                 clearTimeout(this._reconnectTimer);
                 this._reconnectTimer = null;
             }
+            this._closeRelay();
+            this.usingRelay = false;
+            this._webrtcFailed = false;
             this.retryCount = 0;
             this.isClosedByHost = false;
             this.isIntentionalClose = false;
@@ -1764,6 +1925,7 @@
 
         disconnect() {
             this.isIntentionalClose = true;
+            this._attemptId++;
             this._clearConnectTimer();
             if (this._reconnectTimer) {
                 clearTimeout(this._reconnectTimer);
@@ -1771,6 +1933,9 @@
             }
             this._rejectAllPending('Déconnecté');
             this.assembler.clear();
+            this._closeRelay();
+            this.usingRelay = false;
+            this._webrtcFailed = false;
             if (this.conn) {
                 try {
                     this.conn.close();

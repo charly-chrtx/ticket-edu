@@ -3,7 +3,7 @@
 # [Ticket-edu.com](https://ticket-edu.com)
 ### Le système de support collaboratif moderne, sécurisé et sans friction
 
-![Version](https://img.shields.io/badge/Version-v2.0.0-blue?style=for-the-badge&logo=appveyor)
+![Version](https://img.shields.io/badge/Version-v2.1.0-blue?style=for-the-badge&logo=appveyor)
 ![Security](https://img.shields.io/badge/Security-E2EE-green?style=for-the-badge&logo=lock)
 ![License](https://img.shields.io/badge/License-MIT-orange?style=for-the-badge)
 
@@ -89,10 +89,10 @@ La confidentialité n’est pas une option. Ticket applique des standards de sé
 
 | Engagement | Détails techniques |
 | :--- | :--- |
-| Rétention minimale | Suppression automatique après **3 heures** d’inactivité (stockage local `IndexedDB`) |
-| Chiffrement E2EE | Clé unique par groupe (`AES-GCM 256`), échanges chiffrés de bout en bout |
-| Zéro serveur central | Topologie étoile **WebRTC P2P (PeerJS)** : le navigateur du professeur héberge la salle |
-| Aucune exploitation | Aucune donnée stockée sur un serveur tiers, aucune analyse commerciale |
+| Rétention locale | Suppression immédiate quand le professeur quitte la salle ; si l’onglet est fermé directement, nettoyage après **3 heures** d’inactivité à la prochaine ouverture (`IndexedDB`) |
+| Chiffrement | Fichiers chiffrés (`PBKDF2` + `AES-GCM 256`) en transit et dans l’`IndexedDB` ; échanges chiffrés en transit (DTLS en WebRTC direct, `AES-GCM 256` + topics hachés `SHA-256` sur le relais WSS UE). L’état de la salle (tickets, noms, CSV) reste en local dans le navigateur du professeur |
+| Zéro backend dédié | Le navigateur du professeur héberge la salle. Des services tiers techniques servent uniquement à la mise en relation : signaling `PeerJS` (`0.peerjs.com`), STUN (`Google` / `Cloudflare`) et, en secours, un broker WSS européen sans rétention (`broker.hivemq.com` Francfort, `test.mosquitto.org` France) |
+| Vie privée & RGPD | Aucune donnée stockée sur un serveur central ni exploitée commercialement ; les services réseau tiers ci-dessus voient les IP de connexion sans DPA dédié (`window.TICKET_RELAY_BROKERS` permet d’utiliser un broker privé) |
 
 ---
 
@@ -155,7 +155,7 @@ L’infrastructure repose sur des technologies éprouvées, simples à maintenir
 <br/>
 
 **Hébergement** • 100% Statique (GitHub Pages ou tout serveur HTTP) • Zéro backend requis  
-**P2P & Stockage** • WebRTC (`PeerJS`, topologie étoile) • `IndexedDB` • Web Crypto API (`AES-GCM 256` & `PBKDF2`)  
+**P2P & Stockage** • WebRTC (`PeerJS`, topologie étoile) • Repli relais WSS UE (`MQTT` chiffré E2EE) • `IndexedDB` • Web Crypto API (`AES-GCM 256` & `PBKDF2`)  
 **IA & Utilitaires** • `Transformers.js` (Web Worker local) • `JSZip` • `QRCodeStyling`
 
 </div>

@@ -1318,7 +1318,7 @@ async function init_app() {
             onHostReady: (state) => {
                 set_admin_mode(true);
                 apply_room_state(state, false);
-                notif(`Salle hébergée en P2P (${room_code})`, 'success');
+                notif(`Salle créée (${room_code})`, 'success');
                 if (state.aiEnabled) {
                     enable_host_ai();
                 }
@@ -1343,7 +1343,7 @@ async function init_app() {
             },
             onHostError: (err) => {
                 console.error('Host startup error:', err);
-                notif('Impossible d\'héberger la salle P2P.', 'error');
+                notif('Impossible de créer la salle.', 'error');
                 show_connection_error();
             }
         });

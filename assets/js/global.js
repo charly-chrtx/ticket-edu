@@ -73,6 +73,10 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e)
   }
 });
 
+function canAutoplayAudio() {
+    return !navigator.userActivation || navigator.userActivation.hasBeenActive;
+}
+
 function notif(message, type = 'info', isHtml = false) {
     const styles = {
         success: { 
@@ -94,16 +98,19 @@ function notif(message, type = 'info', isHtml = false) {
 
     const selectedStyle = styles[type] || styles['info'];
 
-    if (selectedStyle.sound) {
-        const audio = new Audio(selectedStyle.sound);
+    if (selectedStyle.sound && canAutoplayAudio()) {
         const rawVolume = localStorage.getItem('savedVolume');
         const parsedVolume = rawVolume !== null ? parseInt(rawVolume, 10) : 50;
         const safeVolume = Number.isFinite(parsedVolume) ? Math.min(100, Math.max(0, parsedVolume)) : 50;
-        audio.volume = safeVolume / 100;
-
-        audio.play().catch(error => {
-            console.warn("Impossible de jouer le son de notification :", error);
-        });
+        if (safeVolume > 0) {
+            const audio = new Audio(selectedStyle.sound);
+            audio.volume = safeVolume / 100;
+            audio.play().catch(error => {
+                if (!error || error.name !== 'NotAllowedError') {
+                    console.warn("Impossible de jouer le son de notification :", error);
+                }
+            });
+        }
     }
 
     let container = document.getElementById('notif-container');
@@ -265,10 +272,14 @@ if (muteButton) {
 
 window.addEventListener('load', function() {
     if (startingMusic) {
-        updateSlider(); 
-        startingMusic.play().catch(error => {
-            console.warn("Le navigateur a bloqué l'autoplay audio :", error);
-        });
+        updateSlider();
+        if (initialVolume > 0 && canAutoplayAudio()) {
+            startingMusic.play().catch(error => {
+                if (!error || error.name !== 'NotAllowedError') {
+                    console.warn("Erreur lecture audio :", error);
+                }
+            });
+        }
     }
 });
 
