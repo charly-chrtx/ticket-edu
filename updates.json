@@ -1,6 +1,27 @@
 {
-  "latestVersion": "Release V2.0.0",
+  "latestVersion": "Release V2.1.0",
   "releases": [
+    {
+      "version": "Release v2.1.0",
+      "tag": "v2.1.0",
+      "prerelease": false,
+      "historical": false,
+      "publishedAt": "2026-12-16T02:15:36Z",
+      "banner": "",
+      "sections": {
+        "features": [
+          "Ajout d'un relais chiffré automatique (hébergé en Europe) quand la connexion directe ne passe pas (4G/5G ou Wi-Fi bloqué)."
+        ],
+        "ui_ux": [
+          "Simplification du message de notification à la création d'une salle."
+        ],
+        "misc": [
+          "Correction des blocages de connexion sur mobile lors du scan du QR-Code.",
+          "Correction des erreurs d'autoplay audio dans la console.",
+          "Mise à jour des informations de sécurité et de confidentialité dans le README."
+        ]
+      }
+    },
     {
       "version": "Release v2.0.0",
       "tag": "v2.0.0",
